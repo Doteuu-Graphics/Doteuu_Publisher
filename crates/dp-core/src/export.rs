@@ -112,7 +112,12 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
 }
 
 /// Builds every file entry; problems are collected, not thrown, so the admin sees all of them
-fn entries(project: &Project, project_dir: &Path, problems: &mut Vec<Problem>) -> Vec<Entry> {
+fn entries(
+    project: &Project,
+    project_dir: &Path,
+    l10n: &crate::l10n::Output,
+    problems: &mut Vec<Problem>,
+) -> Vec<Entry> {
     let mut out = Vec::new();
     for item in &project.items {
         for p in &item.placements {
@@ -136,16 +141,67 @@ fn entries(project: &Project, project_dir: &Path, problems: &mut Vec<Problem>) -
                 problems.push(problem(format!("{}: {why}", p.path)));
                 continue;
             }
-            match entry(project_dir, &item.source, &item.name, p) {
+            let patched = l10n.patched.get(&(item.id.clone(), p.target.clone()));
+            match entry(project_dir, &item.source, &item.name, p, patched) {
                 Ok(e) => out.push(e),
                 Err(e) => problems.push(problem(e.to_string())),
             }
         }
     }
+    // localization: data files and the client language pack (crate::l10n)
+    for (target, path, bytes, name) in &l10n.data {
+        let reserved = if target == CLIENT {
+            client_reserved(path)
+        } else {
+            project
+                .target(target)
+                .and_then(|t| server_reserved(path, t.software.name))
+        };
+        match check_path(path).err().or(reserved.map(str::to_owned)) {
+            Some(why) => problems.push(Problem {
+                item: Some(name.clone()),
+                target: target.clone(),
+                message: format!("{path}: {why}"),
+            }),
+            None => out.push(own_entry(target, path, bytes.clone(), &format!("{name} 한국어"))),
+        }
+    }
+    if let Some(pack) = &l10n.pack {
+        out.push(own_entry(
+            CLIENT,
+            crate::l10n::PACK_PATH,
+            pack.clone(),
+            &format!("{} 한국어 팩", project.name),
+        ));
+    }
     out
 }
 
-fn entry(project_dir: &Path, source: &ItemSource, name: &str, p: &Placement) -> Result<Entry> {
+/// An entry for a file the admin made (stored under `objects/`)
+fn own_entry(target: &str, path: &str, bytes: Vec<u8>, name: &str) -> Entry {
+    let sha = sha256_hex(&bytes);
+    let json = json!({
+        "path": path,
+        "size": bytes.len(),
+        "hashes": { "sha256": sha },
+        "sources": [{ "url": object_url(&sha) }],
+        "origin": { "provider": "local" },
+        "meta": { "name": truncate(name, 100) },
+    });
+    Entry {
+        target: target.to_owned(),
+        json,
+        object: Some((sha, bytes)),
+    }
+}
+
+fn entry(
+    project_dir: &Path,
+    source: &ItemSource,
+    name: &str,
+    p: &Placement,
+    patched: Option<&Vec<u8>>,
+) -> Result<Entry> {
     let mut m = Map::new();
     m.insert("path".into(), json!(p.path));
     let mut object = None;
@@ -154,6 +210,7 @@ fn entry(project_dir: &Path, source: &ItemSource, name: &str, p: &Placement) -> 
             project_id,
             slug,
             project_type,
+            ..
         } => {
             let f = p.file.as_ref().ok_or_else(|| invalid("no version chosen"))?;
             if !f.url.starts_with("https://") {
@@ -174,7 +231,21 @@ fn entry(project_dir: &Path, source: &ItemSource, name: &str, p: &Placement) -> 
                 "plugin" | "resourcepack" | "shader" | "datapack" => project_type.as_str(),
                 _ => "mod",
             };
-            m.insert("meta".into(), json!({ "name": truncate(name, 100), "version": truncate(&f.version_number, 64), "url": format!("https://modrinth.com/{page}/{slug}") }));
+            let mut display = truncate(name, 100);
+            if let Some(bytes) = patched {
+                // Korean written into a copy of the original (license checked when saved, crate::l10n)
+                let sha = sha256_hex(bytes);
+                m.insert("size".into(), json!(bytes.len()));
+                m.insert("hashes".into(), json!({ "sha256": sha }));
+                m.insert("sources".into(), json!([{ "url": object_url(&sha) }]));
+                m.insert(
+                    "x-dot-patch".into(),
+                    json!({ "language": crate::l10n::LANG, "base": { "url": f.url, "size": f.size, "sha512": f.sha512 } }),
+                );
+                object = Some((sha, bytes.clone()));
+                display = truncate(&format!("{name} (한국어)"), 100);
+            }
+            m.insert("meta".into(), json!({ "name": display, "version": truncate(&f.version_number, 64), "url": format!("https://modrinth.com/{page}/{slug}") }));
         }
         ItemSource::Local { path } => {
             check_path(path).map_err(invalid)?;
@@ -253,7 +324,18 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         });
         return Err(problems);
     }
-    let entries = entries(project, project_dir, &mut problems);
+    let l10n = match crate::l10n::output(project, project_dir) {
+        Ok(out) => out,
+        Err(list) => {
+            problems.extend(list.into_iter().map(|(item, target, message)| Problem {
+                item: Some(item),
+                target,
+                message,
+            }));
+            crate::l10n::Output::default()
+        }
+    };
+    let entries = entries(project, project_dir, &l10n, &mut problems);
     let mut destinations: Vec<(String, Vec<String>)> = vec![(CLIENT.into(), project.client_managed.clone())];
     destinations.extend(project.targets.iter().map(|t| (t.id.clone(), t.managed.clone())));
     for (target, managed) in &destinations {
@@ -536,6 +618,7 @@ mod tests {
             project_type: "mod".into(),
             loaders: Vec::new(),
             icon_url: None,
+            license: None,
         };
         let planned = plan(&p, &mp, &versions).unwrap();
         p.items.push(Item {
@@ -545,6 +628,7 @@ mod tests {
                 project_id: mp.id.clone(),
                 slug: mp.slug.clone(),
                 project_type: mp.project_type.clone(),
+                license: Some("LGPL-3.0-only".into()),
             },
             placements: planned.placements,
             notes: planned.notes,

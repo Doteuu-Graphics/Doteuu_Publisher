@@ -183,6 +183,9 @@ pub enum ItemSource {
         project_id: String,
         slug: String,
         project_type: String,
+        /// Modrinth license id, recorded when added (localization patches check it)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        license: Option<String>,
     },
     /// A file or folder under the project's `files/` folder
     #[serde(rename_all = "camelCase")]

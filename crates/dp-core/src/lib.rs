@@ -12,6 +12,7 @@ pub mod check;
 pub mod classify;
 pub mod error;
 pub mod export;
+pub mod l10n;
 pub mod loader;
 pub mod modrinth;
 pub mod project;

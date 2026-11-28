@@ -46,6 +46,18 @@ pub struct ModProject {
     pub loaders: Vec<String>,
     #[serde(default)]
     pub icon_url: Option<String>,
+    #[serde(default)]
+    pub license: Option<License>,
+}
+
+/// SPDX id (`MIT`, `LGPL-3.0-only`), `LicenseRef-All-Rights-Reserved`, or a custom `LicenseRef-…`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct License {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

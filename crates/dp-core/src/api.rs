@@ -225,6 +225,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                         project_id: mp.id.clone(),
                         slug: mp.slug.clone(),
                         project_type: mp.project_type.clone(),
+                        license: mp.license.as_ref().map(|l| l.id.clone()),
                     },
                     placements: plan.placements,
                     notes: plan.notes,
@@ -344,6 +345,117 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: ById = params(p)?;
             let dir = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR);
             Ok(json!({ "dir": dir.display().to_string(), "entries": store.local_entries(&q.project_id)? }))
+        }
+        "l10n.overview" => {
+            let q: ById = params(p)?;
+            let project = store.load(&q.project_id)?;
+            let dir = store.project_dir(&project.id)?;
+            let mut list = Vec::new();
+            for item in &project.items {
+                let ItemSource::Modrinth { license, .. } = &item.source else {
+                    continue;
+                };
+                for pl in &item.placements {
+                    let Some(file) = &pl.file else { continue };
+                    if !file.filename.to_ascii_lowercase().ends_with(".jar") {
+                        continue;
+                    }
+                    let units: Vec<Value> = crate::l10n::units(&dir, &item.id, &pl.target)?
+                        .iter()
+                        .map(|u| json!({ "entry": u.entry, "mode": u.mode, "out": u.out, "translated": u.strings.len() }))
+                        .collect();
+                    list.push(json!({
+                        "itemId": item.id, "name": item.name, "target": pl.target, "version": file.version_number,
+                        "license": license, "patchAllowed": crate::l10n::license_allows_patch(license.as_deref()), "units": units,
+                    }));
+                }
+            }
+            Ok(json!(list))
+        }
+        "l10n.scan" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                target: String,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            let dir = store.project_dir(&project.id)?;
+            // the license decides whether a patched copy may be published
+            let missing = project
+                .items
+                .iter_mut()
+                .find(|i| i.id == q.item_id)
+                .and_then(|i| match &mut i.source {
+                    ItemSource::Modrinth {
+                        project_id, license, ..
+                    } if license.is_none() => Some((project_id.clone(), license)),
+                    _ => None,
+                });
+            if let Some((id, slot)) = missing
+                && let Ok(mp) = ctx.modrinth.project(&id)
+            {
+                *slot = Some(mp.license.map_or_else(|| "unknown".to_owned(), |l| l.id));
+                store.save(&project)?;
+            }
+            let (item, placement) = crate::l10n::find(&project, &q.item_id, &q.target)?;
+            let file = placement.file.as_ref().ok_or_else(|| invalid("no file chosen"))?;
+            let jar = crate::l10n::original(&dir, file)?;
+            let info = crate::l10n::scan(&jar)?;
+            let license = match &item.source {
+                ItemSource::Modrinth { license, .. } => license.clone(),
+                ItemSource::Local { .. } => None,
+            };
+            Ok(json!({
+                "info": info, "license": license,
+                "patchAllowed": crate::l10n::license_allows_patch(license.as_deref()),
+                "units": crate::l10n::units(&dir, &q.item_id, &q.target)?,
+            }))
+        }
+        "l10n.open" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                target: String,
+                entry: String,
+            }
+            let q: Q = params(p)?;
+            let project = store.load(&q.project_id)?;
+            let dir = store.project_dir(&project.id)?;
+            let (rows, unit) = crate::l10n::editor(&project, &dir, &q.item_id, &q.target, &q.entry)?;
+            Ok(json!({ "rows": rows, "unit": unit }))
+        }
+        "l10n.save" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                target: String,
+                unit: crate::l10n::Unit,
+            }
+            let q: Q = params(p)?;
+            let project = store.load(&q.project_id)?;
+            let dir = store.project_dir(&project.id)?;
+            Ok(to(&crate::l10n::save(&project, &dir, &q.item_id, &q.target, q.unit)?))
+        }
+        "l10n.remove" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                target: String,
+                entry: String,
+            }
+            let q: Q = params(p)?;
+            let dir = store.project_dir(&q.project_id)?;
+            crate::l10n::remove(&dir, &q.item_id, &q.target, &q.entry)?;
+            Ok(json!(true))
         }
         "publish.check" => {
             let q: ById = params(p)?;

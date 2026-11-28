@@ -370,6 +370,7 @@ pub(crate) mod tests {
             project_type: kind.into(),
             loaders: Vec::new(),
             icon_url: None,
+            license: None,
         }
     }
 

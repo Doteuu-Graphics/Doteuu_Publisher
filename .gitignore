@@ -1,6 +1,14 @@
-/target
-/node_modules
-/dist
+# Build output
+/target/
+**/target/
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+apps/desktop/src-tauri/gen/
+
+# Local test data (DP_DATA_DIR)
+/data/
 .env
 .env.*
 !.env.example

@@ -1,0 +1,21 @@
+[package]
+name = "dp-core"
+description = "Dot Publisher core: projects, Modrinth, classification, manifests. No UI code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+directories.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

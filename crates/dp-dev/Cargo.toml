@@ -1,0 +1,13 @@
+[package]
+name = "dp-dev"
+description = "Development only: serves the Dot Publisher core over HTTP on 127.0.0.1 so the web UI runs in a normal browser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+dp-core.workspace = true
+serde_json.workspace = true
+tiny_http.workspace = true

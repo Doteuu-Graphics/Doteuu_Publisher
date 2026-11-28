@@ -1,56 +1,54 @@
 /*
- * 도트 퍼블리셔 디자인 토큰 (서버 엔진 D-044와 같은 체계)
- * 키 컬러: 이끼 초록. 그 밖의 색은 상태를 알릴 때만 쓴다.
- * 둥글기: 컨트롤 12px, 카드 18px, 큰 카드 24px (iOS 그룹 목록 느낌)
+ * 도트 퍼블리셔 디자인 토큰 — 도트 런처와 같은 패밀리 룩
+ * 키 컬러: 이끼 초록(런처 Palette.key). 표면은 반투명 유리(배경 그라데이션 위에 흐림).
+ * 둥글기: 컨트롤 10~12px, 카드 18px. 창 테두리 없음(위쪽 막대가 끌기 영역).
  */
 :root {
-  color-scheme: light;
-  /* 표면 단계: 사이드바(chrome) < 작업 영역(bg) < 카드(surface) / 카드 안 입력·눌림(surface-2·3) */
-  --chrome: #e2e7e1;
-  --bg: #edf0ec;
-  --surface: #ffffff;
-  --surface-2: #f1f4f0;
-  --surface-3: #e4e9e3;
-  --field: #f1f4f0;
-  --field-border: rgba(30, 45, 35, 0.09);
-  --card-border: transparent;
-  --chrome-hover: rgba(255, 255, 255, 0.55);
-  --border: #e1e6e0;
-  --separator: rgba(40, 52, 44, 0.09);
-  --text: #161a17;
-  --muted: #5f6862;
-  --accent: #2e7a57;
-  --accent-hover: #276a4b;
-  --accent-soft: rgba(46, 122, 87, 0.12);
-  --accent-ink: #225c42;
-  --accent-text: #ffffff;
-  --ok: #1d8644;
-  --ok-soft: rgba(29, 134, 68, 0.12);
-  --warn: #9a5a00;
-  --warn-soft: rgba(196, 128, 0, 0.14);
-  --danger: #c4392f;
-  --danger-soft: rgba(196, 57, 47, 0.1);
-  --chart-line: #2e7a57;
+  color-scheme: dark;
+  /* 런처 Palette::dark */
+  --bg: #121411;
+  --bg-glow-1: rgba(143, 192, 112, 0.16);
+  --bg-glow-2: rgba(90, 140, 160, 0.1);
+  --surface: rgba(255, 255, 255, 0.055);
+  --surface-2: rgba(255, 255, 255, 0.07);
+  --surface-3: rgba(255, 255, 255, 0.11);
+  --solid: #1e221c;
+  --field: rgba(0, 0, 0, 0.22);
+  --field-border: rgba(255, 255, 255, 0.08);
+  --glass: rgba(255, 255, 255, 0.08);
+  --glass-strong: rgba(255, 255, 255, 0.15);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --chrome: transparent;
+  --chrome-hover: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.08);
+  --separator: rgba(255, 255, 255, 0.07);
+  --text: #ecede7;
+  --muted: #a3a99c;
+  --accent: #8fc070;
+  --accent-hover: #a0cf80;
+  --accent-soft: rgba(143, 192, 112, 0.16);
+  --accent-ink: #b5dc9b;
+  --fill-accent: #8fc070;
+  --fill-accent-hover: #a0cf80;
+  --on-accent: #141e0e;
+  --ok: #78dc78;
+  --ok-soft: rgba(120, 220, 120, 0.14);
+  --warn: #e8ac45;
+  --warn-soft: rgba(232, 172, 69, 0.15);
+  --danger: #f08070;
+  --danger-soft: rgba(240, 128, 112, 0.14);
+  --blur: 22px;
   --radius-xs: 8px;
-  --radius-sm: 12px;
+  --radius-sm: 11px;
   --radius: 18px;
   --radius-lg: 24px;
-  --shadow-card: none;
-  --shadow-float: 0 2px 6px rgba(22, 34, 26, 0.08), 0 12px 32px rgba(22, 34, 26, 0.1);
+  --shadow-float: 0 10px 34px rgba(0, 0, 0, 0.45);
   --mono: ui-monospace, 'Cascadia Mono', 'D2Coding', Consolas, monospace;
 
-  /* 콘솔은 두 테마 모두 어두운 터미널로 둔다 */
-  --console-bg: #0e1110;
-  --console-text: #d7dcd8;
-  --console-engine: #7cc4a0;
-  --console-command: #e6c07b;
-  --console-error: #ff7b7b;
-  --console-warn: #e5b567;
-
   font-family:
-    'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI',
-    'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
-  font-size: 15px;
+    'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Apple SD Gothic Neo',
+    'Malgun Gothic', system-ui, sans-serif;
+  font-size: 14.5px;
   line-height: 1.5;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -58,72 +56,76 @@
   -webkit-font-smoothing: antialiased;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    color-scheme: dark;
-    --chrome: #0b0d0c;
-    --bg: #131714;
-    --surface: #1d221e;
-    --surface-2: #262c27;
-    --surface-3: #303731;
-    --field: #262c27;
-    --field-border: rgba(255, 255, 255, 0.06);
-    --card-border: transparent;
-    --chrome-hover: rgba(255, 255, 255, 0.05);
-    --border: #2a302b;
-    --separator: rgba(220, 235, 225, 0.07);
-    --text: #eceeec;
-    --muted: #9aa39c;
-    --accent: #5cbf8f;
-    --accent-hover: #6fcb9d;
-    --accent-soft: rgba(92, 191, 143, 0.14);
-    --accent-ink: #8fd8b2;
-    --ok: #47c97a;
-    --ok-soft: rgba(71, 201, 122, 0.14);
-    --warn: #e8ac45;
-    --warn-soft: rgba(232, 172, 69, 0.14);
-    --danger: #f07a70;
-    --danger-soft: rgba(240, 122, 112, 0.13);
-    --chart-line: #5cbf8f;
-    --shadow-card: none;
-    --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.45);
+/* 런처 Palette::light */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+    --bg: #f6f5f0;
+    --bg-glow-1: rgba(75, 122, 53, 0.14);
+    --bg-glow-2: rgba(70, 120, 150, 0.08);
+    --surface: rgba(255, 255, 255, 0.62);
+    --surface-2: rgba(255, 255, 255, 0.72);
+    --surface-3: rgba(0, 0, 0, 0.06);
+    --solid: #ffffff;
+    --field: rgba(255, 255, 255, 0.75);
+    --field-border: rgba(0, 0, 0, 0.09);
+    --glass: rgba(0, 0, 0, 0.055);
+    --glass-strong: rgba(0, 0, 0, 0.1);
+    --glass-border: rgba(0, 0, 0, 0.07);
+    --chrome-hover: rgba(0, 0, 0, 0.06);
+    --border: rgba(0, 0, 0, 0.08);
+    --separator: rgba(0, 0, 0, 0.07);
+    --text: #1b1d19;
+    --muted: #5d6258;
+    --accent: #4b7a35;
+    --accent-hover: #3f6a2c;
+    --accent-soft: rgba(75, 122, 53, 0.13);
+    --accent-ink: #2f5320;
+    --fill-accent: #4b7a35;
+    --fill-accent-hover: #3f6a2c;
+    --on-accent: #ffffff;
+    --ok: #28963c;
+    --ok-soft: rgba(40, 150, 60, 0.12);
+    --warn: #9a5a00;
+    --warn-soft: rgba(196, 128, 0, 0.13);
+    --danger: #b43a28;
+    --danger-soft: rgba(180, 58, 40, 0.1);
+    --shadow-float: 0 10px 30px rgba(40, 50, 30, 0.14);
   }
 }
-
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --chrome: #0b0d0c;
-  --bg: #131714;
-  --surface: #1d221e;
-  --surface-2: #262c27;
-  --surface-3: #303731;
-  --field: #262c27;
-  --field-border: rgba(255, 255, 255, 0.06);
-  --card-border: transparent;
-  --chrome-hover: rgba(255, 255, 255, 0.05);
-  --border: #2a302b;
-  --separator: rgba(220, 235, 225, 0.07);
-  --text: #eceeec;
-  --muted: #9aa39c;
-  --accent: #5cbf8f;
-  --accent-hover: #6fcb9d;
-  --accent-soft: rgba(92, 191, 143, 0.14);
-  --accent-ink: #8fd8b2;
-  --ok: #47c97a;
-  --ok-soft: rgba(71, 201, 122, 0.14);
-  --warn: #e8ac45;
-  --warn-soft: rgba(232, 172, 69, 0.14);
-  --danger: #f07a70;
-  --danger-soft: rgba(240, 122, 112, 0.13);
-  --chart-line: #5cbf8f;
-  --shadow-card: none;
-  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.45);
-}
-
-/* 다크 테마의 채운 버튼은 흰 글자 대비를 지키도록 키 컬러를 어둡게 쓴다 */
-:root {
-  --fill-accent: #2e7a57;
-  --fill-accent-hover: #276a4b;
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f6f5f0;
+  --bg-glow-1: rgba(75, 122, 53, 0.14);
+  --bg-glow-2: rgba(70, 120, 150, 0.08);
+  --surface: rgba(255, 255, 255, 0.62);
+  --surface-2: rgba(255, 255, 255, 0.72);
+  --surface-3: rgba(0, 0, 0, 0.06);
+  --solid: #ffffff;
+  --field: rgba(255, 255, 255, 0.75);
+  --field-border: rgba(0, 0, 0, 0.09);
+  --glass: rgba(0, 0, 0, 0.055);
+  --glass-strong: rgba(0, 0, 0, 0.1);
+  --glass-border: rgba(0, 0, 0, 0.07);
+  --chrome-hover: rgba(0, 0, 0, 0.06);
+  --border: rgba(0, 0, 0, 0.08);
+  --separator: rgba(0, 0, 0, 0.07);
+  --text: #1b1d19;
+  --muted: #5d6258;
+  --accent: #4b7a35;
+  --accent-hover: #3f6a2c;
+  --accent-soft: rgba(75, 122, 53, 0.13);
+  --accent-ink: #2f5320;
+  --fill-accent: #4b7a35;
+  --fill-accent-hover: #3f6a2c;
+  --on-accent: #ffffff;
+  --ok: #28963c;
+  --ok-soft: rgba(40, 150, 60, 0.12);
+  --warn: #9a5a00;
+  --warn-soft: rgba(196, 128, 0, 0.13);
+  --danger: #b43a28;
+  --danger-soft: rgba(180, 58, 40, 0.1);
+  --shadow-float: 0 10px 30px rgba(40, 50, 30, 0.14);
 }
 
 * {
@@ -135,10 +137,33 @@ body,
 #app {
   margin: 0;
   height: 100%;
+  overflow: hidden;
 }
 
+/* 유리가 비칠 배경: 키 컬러의 은은한 빛 두 개 */
 body {
-  background: var(--bg);
+  background:
+    radial-gradient(1100px 700px at 12% -10%, var(--bg-glow-1), transparent 60%),
+    radial-gradient(900px 700px at 100% 110%, var(--bg-glow-2), transparent 60%),
+    var(--bg);
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--glass-strong);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 button,
@@ -155,20 +180,22 @@ button {
   border: none;
   border-radius: var(--radius-sm);
   padding: 7px 14px;
-  background: var(--surface-2);
-  transition: background 0.12s;
+  background: var(--glass);
+  transition:
+    background 0.12s,
+    color 0.12s;
 }
 button:hover:not(:disabled) {
-  background: var(--surface-3);
+  background: var(--glass-strong);
 }
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 button.primary {
   background: var(--fill-accent);
-  color: #fff;
-  font-weight: 600;
+  color: var(--on-accent);
+  font-weight: 650;
 }
 button.primary:hover:not(:disabled) {
   background: var(--fill-accent-hover);
@@ -176,10 +203,10 @@ button.primary:hover:not(:disabled) {
 button.ghost {
   background: transparent;
   color: var(--muted);
-  padding: 4px 8px;
+  padding: 4px 9px;
 }
 button.ghost:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: var(--glass);
   color: var(--text);
 }
 button.danger {
@@ -196,6 +223,10 @@ textarea {
   outline: none;
   min-width: 0;
 }
+select option {
+  background: var(--solid);
+  color: var(--text);
+}
 input:focus,
 select:focus,
 textarea:focus {
@@ -207,6 +238,7 @@ input[type='checkbox'] {
   height: 16px;
   accent-color: var(--accent);
   padding: 0;
+  flex: none;
 }
 
 label.field {
@@ -220,11 +252,17 @@ label.field > span {
   font-weight: 600;
 }
 
-.card {
+/* 유리 카드 */
+.card,
+.glass {
   background: var(--surface);
+  border: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(140%);
+  backdrop-filter: blur(var(--blur)) saturate(140%);
+}
+.card {
   border-radius: var(--radius);
   padding: 18px 20px;
-  border: 1px solid var(--card-border);
 }
 
 .row {
@@ -255,7 +293,7 @@ label.field > span {
   font-weight: 600;
   padding: 2px 9px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--glass);
   color: var(--muted);
   white-space: nowrap;
 }

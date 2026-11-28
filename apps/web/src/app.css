@@ -1,0 +1,303 @@
+/*
+ * 도트 퍼블리셔 디자인 토큰 (서버 엔진 D-044와 같은 체계)
+ * 키 컬러: 이끼 초록. 그 밖의 색은 상태를 알릴 때만 쓴다.
+ * 둥글기: 컨트롤 12px, 카드 18px, 큰 카드 24px (iOS 그룹 목록 느낌)
+ */
+:root {
+  color-scheme: light;
+  /* 표면 단계: 사이드바(chrome) < 작업 영역(bg) < 카드(surface) / 카드 안 입력·눌림(surface-2·3) */
+  --chrome: #e2e7e1;
+  --bg: #edf0ec;
+  --surface: #ffffff;
+  --surface-2: #f1f4f0;
+  --surface-3: #e4e9e3;
+  --field: #f1f4f0;
+  --field-border: rgba(30, 45, 35, 0.09);
+  --card-border: transparent;
+  --chrome-hover: rgba(255, 255, 255, 0.55);
+  --border: #e1e6e0;
+  --separator: rgba(40, 52, 44, 0.09);
+  --text: #161a17;
+  --muted: #5f6862;
+  --accent: #2e7a57;
+  --accent-hover: #276a4b;
+  --accent-soft: rgba(46, 122, 87, 0.12);
+  --accent-ink: #225c42;
+  --accent-text: #ffffff;
+  --ok: #1d8644;
+  --ok-soft: rgba(29, 134, 68, 0.12);
+  --warn: #9a5a00;
+  --warn-soft: rgba(196, 128, 0, 0.14);
+  --danger: #c4392f;
+  --danger-soft: rgba(196, 57, 47, 0.1);
+  --chart-line: #2e7a57;
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius: 18px;
+  --radius-lg: 24px;
+  --shadow-card: none;
+  --shadow-float: 0 2px 6px rgba(22, 34, 26, 0.08), 0 12px 32px rgba(22, 34, 26, 0.1);
+  --mono: ui-monospace, 'Cascadia Mono', 'D2Coding', Consolas, monospace;
+
+  /* 콘솔은 두 테마 모두 어두운 터미널로 둔다 */
+  --console-bg: #0e1110;
+  --console-text: #d7dcd8;
+  --console-engine: #7cc4a0;
+  --console-command: #e6c07b;
+  --console-error: #ff7b7b;
+  --console-warn: #e5b567;
+
+  font-family:
+    'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI',
+    'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --chrome: #0b0d0c;
+    --bg: #131714;
+    --surface: #1d221e;
+    --surface-2: #262c27;
+    --surface-3: #303731;
+    --field: #262c27;
+    --field-border: rgba(255, 255, 255, 0.06);
+    --card-border: transparent;
+    --chrome-hover: rgba(255, 255, 255, 0.05);
+    --border: #2a302b;
+    --separator: rgba(220, 235, 225, 0.07);
+    --text: #eceeec;
+    --muted: #9aa39c;
+    --accent: #5cbf8f;
+    --accent-hover: #6fcb9d;
+    --accent-soft: rgba(92, 191, 143, 0.14);
+    --accent-ink: #8fd8b2;
+    --ok: #47c97a;
+    --ok-soft: rgba(71, 201, 122, 0.14);
+    --warn: #e8ac45;
+    --warn-soft: rgba(232, 172, 69, 0.14);
+    --danger: #f07a70;
+    --danger-soft: rgba(240, 122, 112, 0.13);
+    --chart-line: #5cbf8f;
+    --shadow-card: none;
+    --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.45);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --chrome: #0b0d0c;
+  --bg: #131714;
+  --surface: #1d221e;
+  --surface-2: #262c27;
+  --surface-3: #303731;
+  --field: #262c27;
+  --field-border: rgba(255, 255, 255, 0.06);
+  --card-border: transparent;
+  --chrome-hover: rgba(255, 255, 255, 0.05);
+  --border: #2a302b;
+  --separator: rgba(220, 235, 225, 0.07);
+  --text: #eceeec;
+  --muted: #9aa39c;
+  --accent: #5cbf8f;
+  --accent-hover: #6fcb9d;
+  --accent-soft: rgba(92, 191, 143, 0.14);
+  --accent-ink: #8fd8b2;
+  --ok: #47c97a;
+  --ok-soft: rgba(71, 201, 122, 0.14);
+  --warn: #e8ac45;
+  --warn-soft: rgba(232, 172, 69, 0.14);
+  --danger: #f07a70;
+  --danger-soft: rgba(240, 122, 112, 0.13);
+  --chart-line: #5cbf8f;
+  --shadow-card: none;
+  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+/* 다크 테마의 채운 버튼은 흰 글자 대비를 지키도록 키 컬러를 어둡게 쓴다 */
+:root {
+  --fill-accent: #2e7a57;
+  --fill-accent-hover: #276a4b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 7px 14px;
+  background: var(--surface-2);
+  transition: background 0.12s;
+}
+button:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.primary {
+  background: var(--fill-accent);
+  color: #fff;
+  font-weight: 600;
+}
+button.primary:hover:not(:disabled) {
+  background: var(--fill-accent-hover);
+}
+button.ghost {
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 8px;
+}
+button.ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+button.danger {
+  color: var(--danger);
+}
+
+input,
+select,
+textarea {
+  background: var(--field);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-sm);
+  padding: 7px 11px;
+  outline: none;
+  min-width: 0;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  padding: 0;
+}
+
+label.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+}
+label.field > span {
+  font-weight: 600;
+}
+
+.card {
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  border: 1px solid var(--card-border);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.muted {
+  color: var(--muted);
+}
+.small {
+  font-size: 13px;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.chip.accent {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.chip.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.note {
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+}
+.note.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.note.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.note.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+h1 {
+  font-size: 22px;
+}
+h2 {
+  font-size: 17px;
+}
+h3 {
+  font-size: 15px;
+}

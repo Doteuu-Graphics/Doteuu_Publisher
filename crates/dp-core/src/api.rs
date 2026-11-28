@@ -73,6 +73,19 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
         "app.info" => {
             Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "dataDir": store.root().display().to_string() }))
         }
+        "loader.latest" => {
+            #[derive(Deserialize)]
+            struct Q {
+                #[serde(rename = "type")]
+                kind: String,
+                minecraft: String,
+            }
+            let q: Q = params(p)?;
+            match q.kind.as_str() {
+                "fabric" => Ok(json!(crate::loader::fabric_latest(&q.minecraft)?)),
+                other => Err(invalid(format!("{other}: enter the loader version yourself"))),
+            }
+        }
         "projects.list" => Ok(to(&store.list())),
         "projects.create" => {
             let new: NewProject = params(p)?;

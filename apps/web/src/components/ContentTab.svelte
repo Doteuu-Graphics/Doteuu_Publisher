@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, CLIENT, formatSize, targetName, type Item, type Project, type SearchHit, type VersionChoice } from '../lib/api';
+  import { call, CLIENT, formatSize, openUrl, targetName, type Item, type Project, type SearchHit, type VersionChoice } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -172,7 +172,7 @@
   <section class="card item">
     <div class="row">
       <h3 class="grow">{item.name}</h3>
-      <a class="small" href={pageUrl(item)} target="_blank" rel="noreferrer">Modrinth</a>
+      <button class="ghost small link" onclick={() => openUrl(pageUrl(item))}>Modrinth</button>
       <button class="ghost danger" onclick={() => removeItem(item)}>빼기</button>
     </div>
     {#each item.notes ?? [] as n}<div class="note warn">{n}</div>{/each}
@@ -316,7 +316,7 @@
   .choice.current {
     background: var(--accent-soft);
   }
-  a {
+  .link {
     color: var(--accent-ink);
   }
 </style>

@@ -32,6 +32,12 @@ export async function call<T = unknown>(method: string, params: Record<string, u
   return body.result as T;
 }
 
+/** Modrinth 페이지를 시스템 브라우저로 연다 */
+export async function openUrl(url: string) {
+  if (inTauri) await invoke('open_url', { url });
+  else window.open(url, '_blank', 'noopener');
+}
+
 // ---- 코어 형식 (dp-core project.rs와 같게) ----
 export type SoftwareName = 'vanilla' | 'paper' | 'purpur' | 'velocity' | 'fabric';
 export type Role = 'single' | 'proxy' | 'backend';

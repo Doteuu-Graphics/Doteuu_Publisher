@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { call, targetName, type Problem, type Published } from '../lib/api';
+  import { call, targetName, type Problem, type Published, type Uploaded } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -8,6 +8,7 @@
   let publishDir = $state('');
   let checked = $state(false);
   let result = $state<Published | null>(null);
+  let uploaded = $state<Uploaded | null>(null);
 
   async function check() {
     const r = await app.run(() => call<{ problems: Problem[]; publishDir: string }>('publish.check', { projectId: p.id }));
@@ -21,12 +22,14 @@
 
   async function publish() {
     result = null;
+    uploaded = null;
     const r = await app.run(() =>
-      call<{ ok: boolean; problems?: Problem[]; published?: Published }>('publish.run', { projectId: p.id }),
+      call<{ ok: boolean; problems?: Problem[]; published?: Published; uploaded?: Uploaded }>('publish.run', { projectId: p.id }),
     );
     if (!r) return;
     if (r.ok) {
       result = r.published!;
+      uploaded = r.uploaded ?? null;
       problems = [];
     } else {
       problems = r.problems ?? [];
@@ -48,7 +51,9 @@
     <span class="muted small">채널 {p.channel.name} · 버전 {p.version}</span>
     <span class="grow"></span>
     <button onclick={check} disabled={app.busy}>검사</button>
-    <button class="primary" onclick={publish} disabled={app.busy || problems.length > 0}>게시</button>
+    <button class="primary" onclick={publish} disabled={app.busy || problems.length > 0}>
+      {app.busy ? '게시하는 중…' : p.storage ? '게시하고 GitHub에 올리기' : '게시'}
+    </button>
   </div>
 </section>
 
@@ -63,6 +68,23 @@
   </section>
 {:else if checked && !result}
   <div class="note ok">문제없어요. 게시할 수 있어요.</div>
+{/if}
+
+{#if uploaded}
+  <section class="card">
+    <h3>GitHub에 올렸어요 · {uploaded.repository}</h3>
+    <p class="small">새로 올린 파일 {uploaded.filesUploaded}개 · 이미 있던 파일 {uploaded.filesKept}개 · 커밋 <span class="mono">{uploaded.commit.slice(0, 7)}</span></p>
+    <p class="muted small">런처에 알려 줄 주소 (실행 파일 옆 <span class="mono">launcher.json</span>):</p>
+    <code class="mono">{JSON.stringify({ distribution: uploaded.distributionUrls[0] })}</code>
+    {#if !uploaded.pages}
+      <div class="note warn">
+        GitHub Pages가 꺼져 있어요. 저장소 Settings → Pages에서 {p.storage?.branch ?? 'main'} 브랜치의 / (root)를 켜면 위 주소 대신 Pages 주소를 쓸 수 있어요.
+      </div>
+    {/if}
+    {#if uploaded.distributionUrls.length > 1}
+      <p class="muted small">다른 주소: {uploaded.distributionUrls.slice(1).join(' · ')}</p>
+    {/if}
+  </section>
 {/if}
 
 {#if result}

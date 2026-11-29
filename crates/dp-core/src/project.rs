@@ -40,6 +40,9 @@ pub struct Project {
     /// Client folders where the launcher removes files the manifest does not list (usually `mods`)
     #[serde(default)]
     pub client_managed: Vec<String>,
+    /// Where the publish folder is uploaded after publishing (none = local folder only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<crate::hosting::Storage>,
     /// Where "publish" writes the publish folder; relative to the project folder or absolute
     #[serde(default = "default_publish_dir")]
     pub publish_dir: String,
@@ -331,6 +334,7 @@ impl Project {
                 Vec::new()
             },
             publish_dir: default_publish_dir(),
+            storage: None,
         };
         project.validate()?;
         Ok(project)
@@ -359,6 +363,9 @@ impl Project {
         }
         if self.address.host.trim().is_empty() {
             return Err(invalid("server address is missing"));
+        }
+        if let Some(s) = &self.storage {
+            s.validate()?;
         }
         if self.targets.is_empty() {
             return Err(invalid("a project needs at least one server"));

@@ -335,7 +335,15 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
             crate::l10n::Output::default()
         }
     };
-    let entries = entries(project, project_dir, &l10n, &mut problems);
+    let mut entries = entries(project, project_dir, &l10n, &mut problems);
+    // hosted storage: the admin's files are served from there by absolute address (HOSTING H-002 B)
+    if let Some(storage) = &project.storage {
+        for e in &mut entries {
+            if let Some((sha, _)) = &e.object {
+                e.json["sources"] = json!([{ "url": storage.object_url(crate::github::WEB, sha) }]);
+            }
+        }
+    }
     let mut destinations: Vec<(String, Vec<String>)> = vec![(CLIENT.into(), project.client_managed.clone())];
     destinations.extend(project.targets.iter().map(|t| (t.id.clone(), t.managed.clone())));
     for (target, managed) in &destinations {

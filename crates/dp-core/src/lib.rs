@@ -12,10 +12,13 @@ pub mod check;
 pub mod classify;
 pub mod error;
 pub mod export;
+pub mod github;
+pub mod hosting;
 pub mod l10n;
 pub mod loader;
 pub mod modrinth;
 pub mod project;
+pub mod secrets;
 pub mod store;
 pub mod time;
 

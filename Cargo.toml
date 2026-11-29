@@ -21,6 +21,10 @@ hex = "0.4"
 # Local folders are packed as `archive` entries (MANIFEST_V1 §3.2)
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
+# GitHub hosting (P2): file contents and blobs travel as base64
+base64 = "0.22"
+# GitHub token lives only in the OS credential store (Windows Credential Manager, Keychain, Secret Service)
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 # Development only: lets the web UI talk to the core from a normal browser (dp-dev)
 tiny_http = "0.12"
 

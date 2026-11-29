@@ -109,6 +109,22 @@ export interface Project {
   items: Item[];
   clientManaged: string[];
   publishDir: string;
+  storage?: Storage;
+}
+export interface Storage {
+  kind: 'github';
+  owner: string;
+  repo: string;
+  branch: string;
+  release: string;
+}
+export interface Uploaded {
+  repository: string;
+  commit: string;
+  filesUploaded: number;
+  filesKept: number;
+  pages?: string;
+  distributionUrls: string[];
 }
 export interface ProjectSummary {
   id: string;

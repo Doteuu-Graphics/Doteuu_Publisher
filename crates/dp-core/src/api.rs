@@ -11,21 +11,41 @@ use serde_json::{Value, json};
 use crate::classify::{self, loaders_for};
 use crate::error::{Error, Result, invalid};
 use crate::export::{self, PublishError};
+use crate::github::{Endpoints, GitHub};
 use crate::modrinth::{self, Kind};
 use crate::project::{CLIENT, Item, ItemSource, NewProject, Placement, Project, SyncPolicy};
+use crate::secrets::{OsSecrets, SecretStore};
 use crate::store::Store;
+
+/// GitHub App client id built in from `.env` (`DP_GITHUB_CLIENT_ID`); without it only a pasted
+/// token works. It is not a secret but an official-build identifier, so it is not committed.
+pub const GITHUB_CLIENT_ID: Option<&str> = option_env!("DP_GITHUB_CLIENT_ID");
+const GITHUB_TOKEN_KEY: &str = "github-token";
 
 pub struct Ctx {
     pub store: Store,
     pub modrinth: modrinth::Client,
+    pub secrets: Box<dyn SecretStore>,
+    pub github: Endpoints,
 }
 
 impl Ctx {
     pub fn new(store: Store) -> Self {
+        let test = std::env::var_os("DP_DATA_DIR").map(|_| store.root().to_path_buf());
         Self {
-            store,
             modrinth: modrinth::Client::default(),
+            secrets: Box::new(OsSecrets::new(test.as_deref())),
+            github: Endpoints::default(),
+            store,
         }
+    }
+
+    fn github_client(&self) -> Result<GitHub> {
+        let token = self
+            .secrets
+            .get(GITHUB_TOKEN_KEY)?
+            .ok_or_else(|| invalid("GitHub 계정이 연결돼 있지 않아요. 계정에서 연결하세요."))?;
+        Ok(GitHub::new(self.github.clone(), Some(token)))
     }
 }
 
@@ -57,8 +77,25 @@ pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Val
             let q: ById = params(p).map_err(|e| error_json(&e))?;
             let project = ctx.store.load(&q.project_id).map_err(|e| error_json(&e))?;
             let dir = ctx.store.project_dir(&project.id).map_err(|e| error_json(&e))?;
+            let gh = match &project.storage {
+                Some(_) => Some(ctx.github_client().map_err(|e| error_json(&e))?),
+                None => None,
+            };
+            // keep servers other PCs published: start from the hosted distribution.json
+            if let (Some(gh), Some(storage)) = (&gh, &project.storage) {
+                crate::hosting::pull(gh, storage, &export::publish_dir(&project, &dir)).map_err(|e| error_json(&e))?;
+            }
             match export::publish(&project, &dir) {
-                Ok(r) => Ok(json!({ "ok": true, "published": r })),
+                Ok(r) => {
+                    let uploaded = match (&gh, &project.storage) {
+                        (Some(gh), Some(storage)) => Some(
+                            crate::hosting::upload(gh, storage, &export::publish_dir(&project, &dir), &r, &|_| {})
+                                .map_err(|e| error_json(&e))?,
+                        ),
+                        _ => None,
+                    };
+                    Ok(json!({ "ok": true, "published": r, "uploaded": uploaded }))
+                }
                 Err(PublishError::Problems(list)) => Ok(json!({ "ok": false, "problems": list })),
                 Err(PublishError::Failed(e)) => Err(error_json(&e)),
             }
@@ -85,6 +122,68 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 "fabric" => Ok(json!(crate::loader::fabric_latest(&q.minecraft)?)),
                 other => Err(invalid(format!("{other}: enter the loader version yourself"))),
             }
+        }
+        "github.status" => {
+            let connected = ctx.secrets.get(GITHUB_TOKEN_KEY)?.is_some();
+            let login = if connected {
+                ctx.github_client()?.user().ok()
+            } else {
+                None
+            };
+            Ok(json!({ "connected": connected, "login": login, "deviceFlow": GITHUB_CLIENT_ID.is_some() }))
+        }
+        "github.setToken" => {
+            #[derive(Deserialize)]
+            struct Q {
+                token: String,
+            }
+            let q: Q = params(p)?;
+            let token = q.token.trim().to_owned();
+            if token.is_empty() || token.len() > 400 || token.chars().any(char::is_whitespace) {
+                return Err(invalid("토큰 형식이 아니에요."));
+            }
+            let login = GitHub::new(ctx.github.clone(), Some(token.clone())).user()?;
+            ctx.secrets.set(GITHUB_TOKEN_KEY, &token)?;
+            Ok(json!({ "login": login }))
+        }
+        "github.disconnect" => {
+            ctx.secrets.delete(GITHUB_TOKEN_KEY)?;
+            Ok(json!(true))
+        }
+        "github.deviceStart" => {
+            let id = GITHUB_CLIENT_ID
+                .ok_or_else(|| invalid("이 빌드에는 GitHub 앱이 없어요. 토큰을 붙여 넣어 연결하세요."))?;
+            let code = GitHub::new(ctx.github.clone(), None).device_start(id)?;
+            Ok(to(&code))
+        }
+        "github.devicePoll" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                device_code: String,
+            }
+            let q: Q = params(p)?;
+            let id = GITHUB_CLIENT_ID.ok_or_else(|| invalid("no GitHub app in this build"))?;
+            match GitHub::new(ctx.github.clone(), None).device_poll(id, &q.device_code)? {
+                crate::github::DevicePoll::Token { token } => {
+                    let login = GitHub::new(ctx.github.clone(), Some(token.clone())).user()?;
+                    ctx.secrets.set(GITHUB_TOKEN_KEY, &token)?;
+                    Ok(json!({ "state": "done", "login": login }))
+                }
+                other => Ok(to(&other)),
+            }
+        }
+        "github.checkRepo" => {
+            #[derive(Deserialize)]
+            struct Q {
+                owner: String,
+                repo: String,
+            }
+            let q: Q = params(p)?;
+            let gh = ctx.github_client()?;
+            let info = gh.repo(&q.owner, &q.repo)?;
+            let pages = gh.pages(&q.owner, &q.repo).ok().flatten();
+            Ok(json!({ "repo": info, "pages": pages }))
         }
         "projects.list" => Ok(to(&store.list())),
         "projects.create" => {
@@ -506,5 +605,90 @@ mod tests {
         // empty project publishes: client manifest with no files, network targets
         let r = call(&ctx, "publish.run", json!({ "projectId": "dot-network" })).unwrap();
         assert_eq!(r["ok"], true, "{r}");
+    }
+
+    #[test]
+    fn publishes_to_github_releases_and_pages() {
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake::default()));
+        let base = crate::hosting::tests::serve(fake.clone(), "test-token-123");
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        ctx.secrets = Box::new(crate::secrets::MemorySecrets::default());
+        ctx.github = Endpoints {
+            api: base.clone(),
+            uploads: base.clone(),
+            web: base.clone(),
+        };
+
+        // not connected yet: publishing with storage asks to connect
+        let new = json!({
+            "id": "dot", "name": "Dot", "minecraft": "26.3", "address": { "host": "play.example.com" },
+            "layout": { "kind": "single", "software": { "name": "paper", "version": "26.3" } }
+        });
+        call(&ctx, "projects.create", new).unwrap();
+        assert!(call(&ctx, "github.setToken", json!({ "token": "wrong" })).is_err());
+        let r = call(&ctx, "github.setToken", json!({ "token": "test-token-123" })).unwrap();
+        assert_eq!(r["login"], "example-admin");
+        let status = call(&ctx, "github.status", json!({})).unwrap();
+        assert_eq!(status["connected"], true);
+        assert!(status.get("token").is_none());
+
+        // a local file so there is something for the release
+        let dir = ctx.store.project_dir("dot").unwrap();
+        std::fs::write(dir.join("files/options.txt"), "lang:ko_kr\n").unwrap();
+        call(
+            &ctx,
+            "items.addLocal",
+            json!({ "projectId": "dot", "path": "options.txt", "sync": "initial" }),
+        )
+        .unwrap();
+        let mut project = call(&ctx, "projects.get", json!({ "projectId": "dot" })).unwrap();
+        project["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&ctx, "projects.save", json!({ "project": project })).unwrap();
+
+        let r = call(&ctx, "publish.run", json!({ "projectId": "dot" })).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let up = &r["uploaded"];
+        assert_eq!(up["filesUploaded"], 1);
+        assert_eq!(up["distributionUrls"][0], "https://o.github.io/r/distribution.json");
+        {
+            let f = fake.lock().unwrap();
+            assert_eq!(f.assets.len(), 1);
+            assert!(
+                f.files.contains_key("distribution.json")
+                    && f.files.contains_key(".nojekyll")
+                    && f.files.contains_key("README.md")
+            );
+            assert!(f.pages);
+            let client_name = r["published"]["clientManifest"].as_str().unwrap();
+            let client: Value = serde_json::from_slice(&f.files[client_name]).unwrap();
+            let url = client["files"][0]["sources"][0]["url"].as_str().unwrap();
+            assert!(
+                url.starts_with("https://github.com/o/r/releases/download/dot-files/"),
+                "{url}"
+            );
+            assert!(f.assets.contains_key(url.rsplit('/').next().unwrap()));
+        }
+
+        // a server published from another PC stays in the hosted distribution.json
+        {
+            let mut f = fake.lock().unwrap();
+            let mut dist: Value = serde_json::from_slice(&f.files["distribution.json"]).unwrap();
+            let mut other = dist["servers"][0].clone();
+            other["id"] = json!("other");
+            dist["servers"].as_array_mut().unwrap().push(other);
+            f.files
+                .insert("distribution.json".into(), serde_json::to_vec(&dist).unwrap());
+        }
+        let r = call(&ctx, "publish.run", json!({ "projectId": "dot" })).unwrap();
+        assert_eq!(r["uploaded"]["filesUploaded"], 0);
+        assert_eq!(r["uploaded"]["filesKept"], 1);
+        let f = fake.lock().unwrap();
+        let dist: Value = serde_json::from_slice(&f.files["distribution.json"]).unwrap();
+        assert_eq!(dist["servers"].as_array().unwrap().len(), 2);
+        drop(f);
+        call(&ctx, "github.disconnect", json!({})).unwrap();
+        assert!(call(&ctx, "publish.run", json!({ "projectId": "dot" })).is_err());
     }
 }

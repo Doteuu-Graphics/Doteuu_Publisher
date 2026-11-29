@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Project } from '../lib/api';
+  import { call, type Project, type Storage } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -12,6 +12,37 @@
 
   const num = (s: string) => (s.trim() ? Number(s) : undefined);
   let newGroup = $state('');
+
+  // ---- 올릴 곳 ----
+  let draft = $state<Storage>({ kind: 'github', owner: '', repo: '', branch: 'main', release: 'dot-files' });
+  let checkMsg = $state<{ tone: 'ok' | 'warn' | 'danger'; text: string } | null>(null);
+  $effect(() => {
+    if (p.storage) draft = { ...p.storage };
+  });
+
+  async function checkRepo() {
+    checkMsg = null;
+    const r = await app.run(() =>
+      call<{ repo: { fullName: string; private: boolean; canPush: boolean; defaultBranch: string }; pages?: string }>('github.checkRepo', {
+        owner: draft.owner.trim(),
+        repo: draft.repo.trim(),
+      }),
+    );
+    if (!r) return;
+    if (r.repo.private) checkMsg = { tone: 'danger', text: '비공개 저장소예요. 플레이어가 파일을 받을 수 없으니 공개 저장소를 쓰세요.' };
+    else if (!r.repo.canPush) checkMsg = { tone: 'danger', text: '이 저장소에 쓸 권한이 없어요.' };
+    else
+      checkMsg = {
+        tone: 'ok',
+        text: `${r.repo.fullName} — 올릴 수 있어요. ${r.pages ? `Pages: ${r.pages}` : 'Pages는 처음 게시할 때 켜요(권한이 없으면 저장소 설정에서 직접 켜세요).'}`,
+      };
+  }
+
+  function saveStorage(on: boolean) {
+    edit((d) => {
+      d.storage = on ? { ...draft, owner: draft.owner.trim(), repo: draft.repo.trim(), branch: draft.branch.trim() || 'main', release: draft.release.trim() || 'dot-files' } : undefined;
+    });
+  }
 </script>
 
 <section class="card grid">
@@ -60,6 +91,28 @@
     <span>배포 폴더 (프로젝트 폴더 기준 상대 경로 또는 절대 경로)</span>
     <input class="mono" value={p.publishDir} onchange={(e) => edit((d) => (d.publishDir = e.currentTarget.value.trim()))} />
   </label>
+</section>
+
+<section class="card">
+  <h3>올릴 곳</h3>
+  <p class="muted small">
+    게시할 때 배포 폴더를 GitHub 공개 저장소에 올려요. <span class="mono">distribution.json</span>과 명세는 저장소(GitHub Pages)에, 직접 만든 파일·언어 팩은
+    릴리스에 올라가요. 비워 두면 배포 폴더만 만들고, 웹 폴더에 직접 올리면 돼요.
+  </p>
+  <div class="grid">
+    <label class="field"><span>소유자 (계정 또는 조직)</span><input class="mono" bind:value={draft.owner} placeholder="example-org" /></label>
+    <label class="field"><span>저장소</span><input class="mono" bind:value={draft.repo} placeholder="dot-dist" /></label>
+    <label class="field"><span>브랜치</span><input class="mono" bind:value={draft.branch} /></label>
+    <label class="field"><span>릴리스 태그 (파일 보관)</span><input class="mono" bind:value={draft.release} /></label>
+  </div>
+  {#if checkMsg}<div class="note {checkMsg.tone}">{checkMsg.text}</div>{/if}
+  <div class="row">
+    <button onclick={checkRepo} disabled={app.busy || !draft.owner.trim() || !draft.repo.trim()}>저장소 확인</button>
+    <span class="grow small muted">{p.storage ? `지금: GitHub ${p.storage.owner}/${p.storage.repo}` : '지금: 배포 폴더만'}</span>
+    {#if p.storage}<button class="ghost danger" onclick={() => saveStorage(false)}>올리지 않기</button>{/if}
+    <button class="primary" onclick={() => saveStorage(true)} disabled={!draft.owner.trim() || !draft.repo.trim()}>저장</button>
+  </div>
+  <p class="muted small">GitHub 계정은 오른쪽 위 계정에서 연결해요.</p>
 </section>
 
 <section class="card">

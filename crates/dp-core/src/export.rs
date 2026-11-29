@@ -294,7 +294,10 @@ fn head(project: &Project, format: &str, id: &str, name: &str, created: &str) ->
     m.insert("id".into(), json!(id));
     m.insert("name".into(), json!(truncate(name, 100)));
     m.insert("version".into(), json!(project.version));
-    m.insert("createdAt".into(), json!(created));
+    // no createdAt: a manifest is named by its content hash, so the same content must give
+    // the same bytes (republishing an unchanged project adds nothing); the time is in
+    // distribution.json `updatedAt`
+    let _ = created;
     m.insert(
         "generator".into(),
         json!({ "name": GENERATOR, "version": env!("CARGO_PKG_VERSION") }),

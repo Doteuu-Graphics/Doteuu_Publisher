@@ -4,7 +4,8 @@
 //! - projects (D-P13): `<data>/distributions/<id>/` with `dot-distribution.json` and the default
 //!   publish folder `publish/`
 //!
-//! The data folder is the OS app-data folder, or `DP_DATA_DIR` (tests, portable use).
+//! The data folder is `DP_DATA_DIR` (tests), a portable copy's `data\` folder (a file named
+//! `portable` next to the executable), or the OS app-data folder.
 
 use std::path::{Path, PathBuf};
 
@@ -55,6 +56,12 @@ impl Store {
     pub fn detect() -> Result<Self> {
         if let Some(dir) = std::env::var_os("DP_DATA_DIR") {
             return Ok(Self::at(PathBuf::from(dir)));
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && dir.join("portable").is_file()
+        {
+            return Ok(Self::at(dir.join("data")));
         }
         let dirs = directories::ProjectDirs::from("com", "Doteuu", "Dot Publisher")
             .ok_or_else(|| invalid("no app data folder on this system"))?;

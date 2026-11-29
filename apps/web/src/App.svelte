@@ -8,6 +8,7 @@
   import ProjectView from './components/ProjectView.svelte';
   import AppSettings from './components/AppSettings.svelte';
   import AccountPage from './components/AccountPage.svelte';
+  import Wordmark from './components/Wordmark.svelte';
 
   let version = $state('');
   let maximized = $state(false);
@@ -38,8 +39,7 @@
 <div class="frame">
   <header class="topbar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <span class="logo" data-tauri-drag-region>dot<span class="logo-dot"></span></span>
-      <span class="product" data-tauri-drag-region>Publisher</span>
+      <Wordmark height={26} />
     </div>
 
     <nav class="tabs" data-tauri-drag-region>
@@ -134,30 +134,13 @@
   }
   .brand {
     display: flex;
-    align-items: flex-end;
-    gap: 10px;
+    align-items: center;
     height: 100%;
-    padding-bottom: 14px;
+    color: var(--text);
   }
-  .logo {
-    font-size: 24px;
-    font-weight: 800;
-    letter-spacing: -0.04em;
-    line-height: 1;
-    display: inline-flex;
-    align-items: flex-end;
-  }
-  .logo-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 4px;
-    background: var(--accent);
-    margin: 0 0 3px 2px;
-  }
-  .product {
-    font-size: 13px;
-    color: var(--muted);
-    margin-bottom: 1px;
+  /* 로고를 눌러도 창을 끌 수 있게 */
+  .brand :global(.wordmark) {
+    pointer-events: none;
   }
   .tabs {
     display: flex;

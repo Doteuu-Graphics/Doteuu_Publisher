@@ -158,50 +158,65 @@
   const progress = $derived(rows.length ? Math.round((rows.filter(done).length / rows.length) * 100) : 0);
   const candidates = $derived((scan?.candidates ?? []).filter((c) => showAll || c.recommended));
   const modeLabel = { pack: '언어 팩', patch: '파일에 직접', data: '별도 파일' } as const;
+  // 같은 모드·플러그인은 한 줄로 묶고, 들어간 곳(클라이언트·서버)은 칩으로 고른다
+  const groups = $derived(
+    Object.values(
+      overview.reduce<Record<string, Overview[]>>((acc, o) => {
+        (acc[o.itemId] ??= []).push(o);
+        return acc;
+      }, {}),
+    ),
+  );
+  const translated = (o: Overview) => o.units.reduce((n, u) => n + u.translated, 0);
 </script>
 
 <div class="layout">
   <aside class="glass list">
-    <div class="list-head">
-      <h3>한글화</h3>
-      <button class="ghost small" onclick={loadOverview}>새로 고침</button>
-    </div>
-    {#each overview as o (o.itemId + o.target)}
-      <button class="entry" class:active={selected?.itemId === o.itemId && selected?.target === o.target} onclick={() => pick(o)}>
-        <span class="row">
-          <strong class="grow">{o.name}</strong>
-          <span class="chip" class:accent={o.target === CLIENT}>{targetName(p, o.target)}</span>
-        </span>
-        <span class="muted small">{o.version}</span>
-        {#each o.units as u}
-          <span class="small unit">{modeLabel[u.mode]} · {u.translated}개</span>
-        {/each}
-      </button>
+    {#each groups as g (g[0].itemId)}
+      <div class="entry" class:active={selected?.itemId === g[0].itemId}>
+        <button class="name" onclick={() => pick(g[0])}>{g[0].name}</button>
+        <div class="targets">
+          {#each g as o (o.target)}
+            <button
+              class="tchip"
+              class:on={selected?.itemId === o.itemId && selected?.target === o.target}
+              title={o.version}
+              onclick={() => pick(o)}
+            >
+              {targetName(p, o.target)}{#if translated(o)}<span class="done">{translated(o)}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      </div>
     {:else}
-      <p class="muted small">모드·플러그인을 먼저 넣으세요.</p>
+      <p class="muted small pad">모드·플러그인을 먼저 넣으세요.</p>
     {/each}
   </aside>
 
   <section class="main">
     {#if !selected}
-      <div class="glass card intro">
-        <h2>모드·플러그인 한글화</h2>
-        <p class="muted">
-          왼쪽에서 하나를 고르면 파일을 받아 번역할 수 있는 글을 찾아요. 번역은 이렇게 내보낼 수 있어요.
-        </p>
-        <ul class="muted small">
-          <li><strong>언어 팩</strong> — 클라이언트 모드의 번역을 모아 한국어 팩 모드 하나로 보내요. 원본 파일은 그대로 Modrinth에서 받으니 라이선스 걱정이 없어요. (Fabric API 필요)</li>
-          <li><strong>파일에 직접</strong> — 번역을 원본 파일 안에 넣은 복사본을 배포해요. 라이선스가 허락하거나 제작자 허락을 받은 경우만.</li>
-          <li><strong>별도 파일</strong> — 플러그인 메시지 파일처럼 서버 폴더에 따로 두는 파일로 보내요.</li>
-        </ul>
+      <div class="empty intro">
+        <strong>왼쪽에서 번역할 모드·플러그인을 고르세요</strong>
+        <div class="modes">
+          <div title="클라이언트 모드의 번역을 한국어 팩 모드 하나로 모아 보내요. 원본은 Modrinth에서 그대로 받아요. (Fabric API 필요)">
+            <b>언어 팩</b><span>원본은 그대로</span>
+          </div>
+          <div title="번역을 넣은 복사본을 배포해요. 라이선스가 허락하거나 제작자 허락을 받은 경우만.">
+            <b>파일에 직접</b><span>라이선스 허락 시</span>
+          </div>
+          <div title="플러그인 메시지 파일처럼 서버 폴더에 따로 두는 파일로 보내요.">
+            <b>별도 파일</b><span>서버 메시지 등</span>
+          </div>
+        </div>
       </div>
     {:else if !scan}
       <div class="glass card muted">파일을 받아 살펴보는 중…</div>
     {:else}
       <div class="glass card">
         <div class="row">
-          <h2 class="grow">{selected.name} <span class="muted small">· {targetName(p, selected.target)} · {selected.version}</span></h2>
-          <span class="chip" class:warn={!scan.patchAllowed}>라이선스 {scan.license ?? '알 수 없음'}</span>
+          <h2 class="grow" title={selected.version}>{selected.name}</h2>
+          <span class="chip" class:accent={selected.target === CLIENT}>{targetName(p, selected.target)}</span>
+          <span class="chip" class:warn={!scan.patchAllowed} title={scan.patchAllowed ? '고친 파일을 다시 배포해도 되는 라이선스예요.' : '고친 파일의 재배포는 제작자 허락이 필요해요.'}>{scan.license ?? '라이선스 모름'}</span>
         </div>
         {#if candidates.length === 0}
           <p class="muted small">번역할 언어 파일을 찾지 못했어요.{#if !showAll && (scan.candidates.length > 0)} 다른 파일도 볼 수 있어요.{/if}</p>
@@ -212,13 +227,13 @@
             <button class="file" class:active={candidate?.entry === c.entry} onclick={() => openFile(c)}>
               <span class="mono grow">{c.entry}</span>
               <span class="muted small">{c.keys}줄</span>
-              {#if c.korean}<span class="chip accent">한국어 있음</span>{/if}
+              {#if c.korean}<span class="chip accent" title="이미 한국어 파일이 있어요">한국어</span>{/if}
               {#if unit}<span class="chip">{modeLabel[unit.mode]} {unit.translated}</span>{/if}
             </button>
           {/each}
         </div>
         {#if scan.candidates.some((c) => !c.recommended)}
-          <label class="row small muted"><input type="checkbox" bind:checked={showAll} /> 설정 파일 등 다른 텍스트 파일도 보기</label>
+          <label class="row small muted"><input type="checkbox" bind:checked={showAll} /> 다른 텍스트 파일도 보기</label>
         {/if}
       </div>
 
@@ -233,13 +248,13 @@
             {#if mode !== 'pack'}
               <input class="mono grow" bind:value={out} oninput={() => (dirty = true)} title={mode === 'patch' ? '파일 안의 위치' : '게임·서버 폴더 안의 위치'} />
             {:else}
-              <span class="muted small grow">mods/dot-lang-ko_kr.jar 에 모아 보내요</span>
+              <span class="grow"></span>
             {/if}
           </div>
           {#if mode === 'patch' && !scan.patchAllowed}
             <label class="note warn row">
               <input type="checkbox" bind:checked={permission} onchange={() => (dirty = true)} />
-              이 라이선스는 고친 파일의 재배포를 허락하지 않아요. 제작자에게 허락을 받았을 때만 켜세요.
+              제작자에게 재배포 허락을 받았어요
             </label>
           {/if}
 
@@ -311,28 +326,54 @@
     position: sticky;
     top: 0;
   }
-  .list-head {
-    display: flex;
-    align-items: center;
-    padding: 2px 6px 8px;
-  }
-  .list-head h3 {
-    flex: 1;
-  }
   .entry {
     display: flex;
     flex-direction: column;
-    align-items: stretch;
-    text-align: left;
-    gap: 2px;
-    background: transparent;
-    padding: 8px 10px;
+    gap: 4px;
+    padding: 8px 8px 10px;
+    border-radius: var(--radius-sm);
   }
   .entry.active {
-    background: var(--glass-strong);
+    background: var(--glass);
   }
-  .unit {
+  .name {
+    background: transparent;
+    padding: 0 4px;
+    text-align: left;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .name:hover:not(:disabled) {
+    background: transparent;
     color: var(--accent-ink);
+  }
+  .targets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .tchip {
+    font-size: 12px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    color: var(--muted);
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+  }
+  .tchip.on {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  .done {
+    color: var(--accent-ink);
+    font-weight: 700;
+  }
+  .pad {
+    padding: 8px;
   }
   .main {
     display: flex;
@@ -345,12 +386,37 @@
     flex-direction: column;
     gap: 10px;
   }
-  .intro p,
-  .intro ul {
-    margin: 0;
+  .intro {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    padding: 40px 20px;
   }
-  .intro li {
-    margin: 6px 0;
+  .intro strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .modes {
+    display: flex;
+    gap: 8px;
+  }
+  .modes div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 16px;
+    min-width: 130px;
+    border-radius: 12px;
+    background: var(--surface);
+    cursor: help;
+  }
+  .modes b {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .modes span {
+    font-size: 12.5px;
   }
   .files {
     display: flex;

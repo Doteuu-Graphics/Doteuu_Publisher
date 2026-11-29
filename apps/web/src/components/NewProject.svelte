@@ -44,7 +44,7 @@
     const timer = setTimeout(async () => {
       try {
         loaderVersion = await call<string>('loader.latest', { type: 'fabric', minecraft: mc });
-        loaderHint = '최신 안정 버전이에요.';
+        loaderHint = '최신 안정 버전';
       } catch (e) {
         loaderHint = (e as Error).message;
       }
@@ -87,114 +87,171 @@
 
 <div class="wrap">
   <h1>새 서버 만들기</h1>
-  <p class="muted">런처 서버 목록에 보일 서버 하나를 만들어요. 네트워크는 Velocity 프록시와 Paper 서버 여러 개로 이루어져요.</p>
-  <p class="muted small">다른 PC에서 만들었거나 퍼블리셔를 다시 설치했다면, 오른쪽 위 <strong>계정 → 배포 저장소 → 프로젝트 보기 → 가져오기</strong>로 이어서 쓸 수 있어요.</p>
+  <p class="lead muted">
+    런처 서버 목록에 보일 서버예요.
+    <button class="link" onclick={() => (app.view = 'account')} title="계정 → 배포 저장소에서 보관된 프로젝트를 가져올 수 있어요">이전 프로젝트 가져오기</button>
+  </p>
 
-  <div class="card grid">
-    <label class="field"><span>이름</span><input bind:value={name} placeholder="도트 네트워크" /></label>
-    <label class="field">
-      <span>식별자 (영문·숫자, 바꾸지 않는 값)</span>
+  <div class="section-title">기본</div>
+  <div class="group">
+    <div class="item-row">
+      <div class="text"><span class="title">이름</span></div>
+      <input bind:value={name} placeholder="도트 네트워크" />
+    </div>
+    <div class="item-row">
+      <div class="text"><span class="title">식별자</span><span class="desc">영문·숫자, 나중에 바꾸지 않아요</span></div>
       <input bind:value={id} oninput={() => (idTouched = true)} placeholder="dot-network" class="mono" />
-    </label>
-    <label class="field"><span>마인크래프트 버전</span><input bind:value={minecraft} /></label>
-    <label class="field">
-      <span>클라이언트 모드 로더</span>
-      <select bind:value={loader}>
+    </div>
+    <div class="item-row">
+      <div class="text"><span class="title">마인크래프트</span></div>
+      <input bind:value={minecraft} />
+    </div>
+    <div class="item-row">
+      <div class="text">
+        <span class="title">모드 로더</span>
+        {#if loader !== 'none' && loaderHint}<span class="desc">{loaderHint}</span>{/if}
+      </div>
+      <select class="narrow" bind:value={loader}>
         <option value="fabric">Fabric</option>
         <option value="quilt">Quilt</option>
         <option value="neoforge">NeoForge</option>
         <option value="none">없음 (바닐라)</option>
       </select>
-    </label>
-    {#if loader !== 'none'}
-      <label class="field">
-        <span>로더 버전</span><input bind:value={loaderVersion} placeholder="0.20.1" />
-        {#if loaderHint}<small>{loaderHint}</small>{/if}
-      </label>
-    {/if}
-  </div>
-
-  <div class="card grid">
-    <label class="field"><span>접속 주소</span><input bind:value={host} placeholder="play.example.com" /></label>
-    <label class="field"><span>포트 (비우면 25565)</span><input bind:value={port} inputmode="numeric" /></label>
-    {#if host.trim() && hostKind(host) === 'unreachable'}
-      <div class="note danger check">집 안·이 PC에서만 닿는 주소예요. 바깥 플레이어는 접속할 수 없어요.</div>
-    {:else if host.trim() && hostKind(host) === 'publicIp'}
-      <div class="note warn check">IP 주소는 공개 배포 파일에 그대로 올라가요. 집 공유기 주소라면 도메인을 쓰는 걸 권해요. (게시할 때 한 번 더 확인해요)</div>
-    {/if}
-    <label class="row check"><input type="checkbox" bind:checked={crossplay} /> 베드락으로도 들어올 수 있어요 (Geyser)</label>
-    {#if crossplay}
-      <label class="field"><span>베드락 주소 (비우면 같은 주소)</span><input bind:value={bedrockHost} /></label>
-      <label class="field">
-        <span>베드락 포트 (비우면 {autoBedrockPort})</span><input bind:value={bedrockPort} inputmode="numeric" placeholder={autoBedrockPort} />
-        <small>도트 서버 엔진의 네트워크는 프록시 포트 다음 번호예요.</small>
-      </label>
-    {/if}
-  </div>
-
-  <div class="card">
-    <div class="row tabs">
-      <button class:primary={layout === 'network'} onclick={() => (layout = 'network')}>네트워크 (프록시 + 서버 여럿)</button>
-      <button class:primary={layout === 'single'} onclick={() => (layout = 'single')}>서버 하나</button>
+      {#if loader !== 'none'}<input class="narrow" bind:value={loaderVersion} placeholder="0.20.1" />{/if}
     </div>
+  </div>
+
+  <div class="section-title">접속</div>
+  <div class="group">
+    <div class="item-row">
+      <div class="text"><span class="title">주소</span></div>
+      <input bind:value={host} placeholder="play.example.com" />
+      <input class="port" bind:value={port} inputmode="numeric" placeholder="25565" />
+    </div>
+    <label class="item-row toggle">
+      <div class="text"><span class="title">베드락 크로스플레이</span><span class="desc">Geyser로 베드락에서도 들어와요</span></div>
+      <input type="checkbox" class="switch" bind:checked={crossplay} />
+    </label>
+    {#if crossplay}
+      <div class="item-row">
+        <div class="text"><span class="title">베드락 주소</span></div>
+        <input bind:value={bedrockHost} placeholder={host || '같은 주소'} />
+        <input
+          class="port"
+          bind:value={bedrockPort}
+          inputmode="numeric"
+          placeholder={autoBedrockPort}
+          title="도트 서버 엔진의 네트워크는 프록시 포트 다음 번호예요."
+        />
+      </div>
+    {/if}
+  </div>
+  {#if host.trim() && hostKind(host) === 'unreachable'}
+    <div class="note danger gap">이 PC나 집 안에서만 닿는 주소예요. 바깥 플레이어는 접속할 수 없어요.</div>
+  {:else if host.trim() && hostKind(host) === 'publicIp'}
+    <div class="note warn gap">IP 주소는 공개 배포 파일에 그대로 올라가요. 도메인을 권해요.</div>
+  {/if}
+
+  <div class="section-title">
+    <span class="grow">구성</span>
+    <div class="seg">
+      <button class:on={layout === 'network'} onclick={() => (layout = 'network')}>네트워크</button>
+      <button class:on={layout === 'single'} onclick={() => (layout = 'single')}>서버 하나</button>
+    </div>
+  </div>
+  <div class="group">
     {#if layout === 'single'}
-      <div class="grid">
-        <label class="field">
-          <span>서버 프로그램</span>
-          <select bind:value={singleSoftware}>
-            {#each softwareChoices as c}<option value={c.value}>{c.label}</option>{/each}
-          </select>
-        </label>
-        <label class="field"><span>버전 (비우면 게임 버전)</span><input bind:value={singleVersion} /></label>
+      <div class="item-row">
+        <div class="text"><span class="title">서버 프로그램</span></div>
+        <select class="narrow" bind:value={singleSoftware}>
+          {#each softwareChoices as c}<option value={c.value}>{c.label}</option>{/each}
+        </select>
+        <input class="narrow" bind:value={singleVersion} placeholder={minecraft} />
       </div>
     {:else}
-      <div class="grid">
-        <label class="field"><span>Velocity 버전</span><input bind:value={proxyVersion} /></label>
+      <div class="item-row">
+        <div class="text"><span class="title">Velocity 프록시</span></div>
+        <input class="narrow" bind:value={proxyVersion} />
       </div>
-      <h3 class="sub">Paper 서버</h3>
       {#each backends as b, i}
-        <div class="row backend">
-          <input bind:value={b.name} placeholder="이름" />
-          <input bind:value={b.id} placeholder="식별자" class="mono" />
-          <button class="ghost danger" onclick={() => backends.splice(i, 1)} disabled={backends.length <= 1}>빼기</button>
+        <div class="item-row">
+          <div class="text"><span class="title">Paper 서버 {i + 1}</span></div>
+          <input class="narrow" bind:value={b.name} placeholder="이름" />
+          <input class="narrow mono" bind:value={b.id} placeholder="식별자" />
+          <button class="icon-btn danger" title="빼기" onclick={() => backends.splice(i, 1)} disabled={backends.length <= 1}>
+            <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" /></svg>
+          </button>
         </div>
       {/each}
-      <button class="ghost" onclick={() => backends.push({ id: `server${backends.length + 1}`, name: `서버 ${backends.length + 1}` })}>+ 서버 더하기</button>
+      <div class="item-row">
+        <button class="ghost" onclick={() => backends.push({ id: `server${backends.length + 1}`, name: `서버 ${backends.length + 1}` })}>+ 서버 더하기</button>
+      </div>
     {/if}
   </div>
 
-  <div class="row">
-    <button class="primary" onclick={create} disabled={app.busy || !name.trim() || !id || !host.trim() || (loader !== 'none' && !loaderVersion.trim())}>만들기</button>
+  <div class="row actions">
     {#if app.projects.length > 0}<button onclick={() => (app.creating = false)}>취소</button>{/if}
+    <button class="primary big" onclick={create} disabled={app.busy || !name.trim() || !id || !host.trim() || (loader !== 'none' && !loaderVersion.trim())}>만들기</button>
   </div>
 </div>
 
 <style>
   .wrap {
     max-width: 760px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
+  h1 {
+    margin: 4px 0 4px;
   }
-  .check {
-    grid-column: 1 / -1;
-    font-size: 14px;
+  .lead {
+    margin: 0 0 22px;
+    font-size: 13.5px;
   }
-  .tabs {
-    margin-bottom: 14px;
+  .link {
+    background: transparent;
+    padding: 0 0 0 6px;
+    color: var(--accent-ink);
+    font-size: inherit;
   }
-  .sub {
-    margin: 16px 0 8px;
+  .link:hover:not(:disabled) {
+    background: transparent;
+    text-decoration: underline;
   }
-  .backend {
-    margin-bottom: 8px;
+  .item-row input.narrow,
+  .item-row select.narrow {
+    width: 150px;
   }
-  .backend input {
-    flex: 1;
+  .item-row input.port {
+    width: 90px;
+  }
+  .toggle {
+    cursor: pointer;
+  }
+  .gap {
+    margin-top: 8px;
+  }
+  .seg {
+    display: inline-flex;
+    background: var(--field);
+    border-radius: var(--radius-sm);
+    padding: 3px;
+    gap: 2px;
+  }
+  .seg button {
+    background: transparent;
+    padding: 4px 12px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .seg button.on {
+    background: var(--glass-strong);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .actions {
+    justify-content: flex-end;
+    margin-top: 22px;
+  }
+  .big {
+    padding: 10px 28px;
   }
 </style>

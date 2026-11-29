@@ -9,6 +9,8 @@
   let checked = $state(false);
   let result = $state<Published | null>(null);
   let uploaded = $state<Uploaded | null>(null);
+  let copied = $state(false);
+  let publishing = $state(false);
 
   async function check() {
     const r = await app.run(() => call<{ problems: Problem[]; publishDir: string }>('publish.check', { projectId: p.id }));
@@ -23,9 +25,11 @@
   async function publish() {
     result = null;
     uploaded = null;
+    publishing = true;
     const r = await app.run(() =>
       call<{ ok: boolean; problems?: Problem[]; published?: Published; uploaded?: Uploaded }>('publish.run', { projectId: p.id }),
     );
+    publishing = false;
     if (!r) return;
     if (r.ok) {
       result = r.published!;
@@ -35,98 +39,112 @@
       problems = r.problems ?? [];
     }
   }
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    } catch {
+      /* 복사를 못 하면 주소를 직접 고르면 된다 */
+    }
+  }
+
+  const status = $derived(
+    !checked ? '' : problems.length > 0 ? `고칠 것 ${problems.length}개` : result ? '게시했어요' : '게시할 수 있어요',
+  );
 </script>
 
-<section class="card">
-  <h2>게시</h2>
-  <p class="muted small">
-    클라이언트 명세, 서버마다 서버 명세, <span class="mono">distribution.json</span>을 배포 폴더에 만들어요. Modrinth 파일은 복사하지 않고 원본
-    주소와 해시만 적어요. 배포 폴더를 웹에 올리고 런처에 <span class="mono">distribution.json</span> 주소를 알려 주면 돼요.
-  </p>
-  <div class="row">
-    <span class="muted small">배포 폴더</span>
-    <code class="mono grow">{publishDir}</code>
+<div class="hero glass">
+  <div class="text">
+    <span class="title">{p.storage ? `${p.storage.owner}/${p.storage.repo}` : '이 PC의 배포 폴더'}</span>
+    <span class="desc" title={publishDir}>채널 {p.channel.name} · 버전 {p.version}{status ? ` · ${status}` : ''}</span>
   </div>
-  <div class="row">
-    <span class="muted small">채널 {p.channel.name} · 버전 {p.version}</span>
-    <span class="grow"></span>
-    <button onclick={check} disabled={app.busy}>검사</button>
-    <button class="primary" onclick={publish} disabled={app.busy || problems.length > 0}>
-      {app.busy ? '게시하는 중…' : p.storage ? '게시하고 GitHub에 올리기' : '게시'}
-    </button>
-  </div>
-</section>
+  <button onclick={check} disabled={app.busy}>검사</button>
+  <button class="primary big" onclick={publish} disabled={app.busy || problems.length > 0}>
+    {publishing ? '게시하는 중…' : '게시'}
+  </button>
+</div>
 
 {#if checked && problems.length > 0}
-  <section class="card">
-    <h3>고칠 것 {problems.length}개</h3>
+  <div class="section-title">고칠 것</div>
+  <div class="rows">
     {#each problems as pr}
       <div class="note danger">
-        <strong>{targetName(p, pr.target)}</strong>{pr.item ? ` · ${pr.item}` : ''}: {pr.message}
+        <strong>{targetName(p, pr.target)}</strong>{pr.item ? ` · ${pr.item}` : ''} — {pr.message}
       </div>
     {/each}
-  </section>
-{:else if checked && !result}
-  <div class="note ok">문제없어요. 게시할 수 있어요.</div>
+  </div>
 {/if}
 
 {#if uploaded}
-  <section class="card">
-    <h3>GitHub에 올렸어요 · {uploaded.repository}</h3>
-    <p class="small">새로 올린 파일 {uploaded.filesUploaded}개 · 이미 있던 파일 {uploaded.filesKept}개 · 커밋 <span class="mono">{uploaded.commit.slice(0, 7)}</span></p>
-    <p class="muted small">런처에 알려 줄 주소 (실행 파일 옆 <span class="mono">launcher.json</span>):</p>
-    <code class="mono">{JSON.stringify({ distribution: uploaded.distributionUrls[0] })}</code>
-    {#if !uploaded.pages}
-      <div class="note warn">
-        GitHub Pages가 꺼져 있어요. 저장소 Settings → Pages에서 {p.storage?.branch ?? 'main'} 브랜치의 / (root)를 켜면 위 주소 대신 Pages 주소를 쓸 수 있어요.
-      </div>
-    {/if}
-    {#if uploaded.distributionUrls.length > 1}
-      <p class="muted small">다른 주소: {uploaded.distributionUrls.slice(1).join(' · ')}</p>
-    {/if}
-  </section>
+  <div class="section-title">런처에 넣을 주소</div>
+  <div class="item-row">
+    <div class="text">
+      <span class="title mono url">{uploaded.distributionUrls[0]}</span>
+      <span class="desc">
+        새 파일 {uploaded.filesUploaded} · 그대로 {uploaded.filesKept} · 커밋 <span class="mono">{uploaded.commit.slice(0, 7)}</span>
+      </span>
+    </div>
+    <button class="primary" onclick={() => copy(uploaded!.distributionUrls[0])}>{copied ? '복사했어요' : '복사'}</button>
+  </div>
+  {#if !uploaded.pages}
+    <div class="note warn gap">
+      GitHub Pages가 꺼져 있어요. 저장소 Settings → Pages에서 {p.storage?.branch ?? 'main'} / (root)를 켜세요.
+    </div>
+  {/if}
 {/if}
 
 {#if result}
-  <section class="card">
-    <h3>게시했어요 ({result.updatedAt})</h3>
-    <table>
-      <tbody>
-        {#each result.counts as [target, n]}
-          <tr>
-            <td>{targetName(p, target)}</td>
-            <td>파일 {n}개</td>
-            <td class="mono muted">
-              {target === 'client' ? result.clientManifest : (result.serverManifests.find(([t]) => t === target)?.[1] ?? '')}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-    <p class="muted small">새로 저장한 직접 만든 파일 {result.objectsWritten}개 · 폴더 {result.dir}</p>
-  </section>
+  <div class="section-title">게시한 내용 <span class="muted">{result.updatedAt}</span></div>
+  <div class="rows">
+    {#each result.counts as [target, n]}
+      {@const file = target === 'client' ? result.clientManifest : (result.serverManifests.find(([t]) => t === target)?.[1] ?? '')}
+      <div class="item-row slim" title={file}>
+        <div class="text"><span class="title">{targetName(p, target)}</span></div>
+        <span class="muted">파일 {n}개</span>
+      </div>
+    {/each}
+  </div>
 {/if}
 
 <style>
-  section {
+  .hero {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 18px 20px;
+    border-radius: var(--radius);
+  }
+  .hero .text {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin-bottom: 12px;
+    gap: 2px;
   }
-  p {
-    margin: 0;
+  .hero .title {
+    font-size: 17px;
+    font-weight: 700;
   }
-  code {
-    background: var(--surface-2);
-    padding: 6px 10px;
-    border-radius: var(--radius-xs);
+  .hero .desc {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .big {
+    padding: 10px 26px;
+  }
+  .url {
+    font-size: 13px;
+    white-space: normal;
     word-break: break-all;
   }
-  td {
-    padding: 4px 8px;
+  .gap {
+    margin-top: 8px;
   }
-  .mono {
-    word-break: break-all;
+  .slim {
+    min-height: 46px;
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
 </style>

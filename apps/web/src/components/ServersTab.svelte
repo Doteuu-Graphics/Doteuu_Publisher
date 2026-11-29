@@ -22,87 +22,73 @@
   const count = (target: string) => p.items.reduce((n, i) => n + i.placements.filter((x) => x.target === target).length, 0);
 </script>
 
-<section class="card">
-  <div class="row">
-    <h2 class="grow">클라이언트 (플레이어 PC)</h2>
-    <span class="chip accent">파일 {count(CLIENT)}개</span>
-  </div>
-  <label class="row check">
+<div class="section-title">클라이언트 <span class="chip">파일 {count(CLIENT)}</span></div>
+<div class="group">
+  <label class="item-row">
+    <div class="text">
+      <span class="title">mods 폴더를 똑같이 맞추기</span>
+      <span class="desc">플레이어가 직접 넣은 모드는 보관 폴더로 옮겨요</span>
+    </div>
     <input
       type="checkbox"
+      class="switch"
       checked={p.clientManaged.includes('mods')}
       onchange={(e) => edit((d) => (d.clientManaged = toggleManaged(d.clientManaged, 'mods', e.currentTarget.checked)))}
     />
-    <span>
-      <strong>mods 폴더를 서버와 똑같이 맞추기</strong>
-      <span class="muted small">플레이어가 직접 넣은 모드는 런처가 보관 폴더로 옮겨요(지우지 않아요).</span>
-    </span>
   </label>
-</section>
+</div>
 
 {#each p.targets as t, i (t.id)}
-  <section class="card">
-    <div class="row">
-      <h2 class="grow">{t.name}</h2>
-      <span class="chip">{roleLabel[t.role]}</span>
-      <span class="chip">{t.software.name} {t.software.version}</span>
-      <span class="chip accent">파일 {count(t.id)}개</span>
+  <div class="section-title">
+    {t.name}
+    {#if roleLabel[t.role] !== t.name}<span class="chip">{roleLabel[t.role]}</span>{/if}
+    <span class="chip">{t.software.name} {t.software.version}</span>
+    <span class="chip">파일 {count(t.id)}</span>
+    <span class="grow"></span>
+    <span class="mono id" title="서버 엔진이 이 식별자로 서버와 묶어요">{t.id}</span>
+  </div>
+  <div class="group">
+    <div class="item-row">
+      <div class="text"><span class="title">이름</span></div>
+      <input value={t.name} onchange={(e) => edit((d) => (d.targets[i].name = e.currentTarget.value))} />
     </div>
-    <div class="grid">
-      <label class="field">
-        <span>이름</span>
-        <input value={t.name} onchange={(e) => edit((d) => (d.targets[i].name = e.currentTarget.value))} />
-      </label>
-      <label class="field">
-        <span>식별자 (서버 엔진이 이 값으로 인스턴스와 묶어요)</span>
-        <input class="mono" value={t.id} disabled />
-      </label>
-      <label class="field">
-        <span>서버 프로그램 버전</span>
-        <input value={t.software.version} onchange={(e) => edit((d) => (d.targets[i].software.version = e.currentTarget.value.trim()))} />
-      </label>
-      <label class="field">
-        <span>빌드 (비우면 최신 안정)</span>
-        <input
-          value={t.software.build ?? ''}
-          onchange={(e) => edit((d) => (d.targets[i].software.build = e.currentTarget.value.trim() || undefined))}
-        />
-      </label>
+    <div class="item-row">
+      <div class="text"><span class="title">서버 프로그램 버전</span></div>
+      <input value={t.software.version} onchange={(e) => edit((d) => (d.targets[i].software.version = e.currentTarget.value.trim()))} />
     </div>
-    <label class="row check">
+    <div class="item-row">
+      <div class="text"><span class="title">빌드</span></div>
+      <input
+        placeholder="최신 안정"
+        value={t.software.build ?? ''}
+        onchange={(e) => edit((d) => (d.targets[i].software.build = e.currentTarget.value.trim() || undefined))}
+      />
+    </div>
+    <label
+      class="item-row"
+      title="엔진의 네트워크 템플릿이 넣은 Geyser·Floodgate도 치워지니, 켜기 전에 그 둘을 모드·플러그인에 넣으세요."
+    >
+      <div class="text">
+        <span class="title">{folderOf(t.software.name)} 폴더를 똑같이 맞추기</span>
+        <span class="desc">명세에 없는 파일은 서버 엔진이 치워요</span>
+      </div>
       <input
         type="checkbox"
+        class="switch"
         checked={(t.managed ?? []).includes(folderOf(t.software.name))}
-        onchange={(e) => edit((d) => (d.targets[i].managed = toggleManaged(d.targets[i].managed, folderOf(t.software.name), e.currentTarget.checked)))}
+        onchange={(e) =>
+          edit((d) => (d.targets[i].managed = toggleManaged(d.targets[i].managed, folderOf(t.software.name), e.currentTarget.checked)))}
       />
-      <span>
-        <strong>{folderOf(t.software.name)} 폴더를 명세와 똑같이 맞추기</strong>
-        <span class="muted small">
-          켜면 명세에 없는 파일을 서버 엔진이 치워요. 엔진의 네트워크 템플릿이 넣은 Geyser·Floodgate도 치워지니, 켜기 전에 그 둘을
-          여기에 넣으세요.
-        </span>
-      </span>
     </label>
-  </section>
+  </div>
 {/each}
 
 <style>
-  section {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    margin-bottom: 12px;
+  label.item-row {
+    cursor: pointer;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-  .check {
-    align-items: flex-start;
-  }
-  .check span {
-    display: flex;
-    flex-direction: column;
+  .id {
+    font-size: 12px;
+    font-weight: 400;
   }
 </style>

@@ -21,7 +21,7 @@
     app.save(d);
   }
 
-  const label = (s: ImageSource) => (s.kind === 'file' ? `files/${s.path}` : s.url);
+  const label = (s: ImageSource) => (s.kind === 'file' ? s.path : s.url);
   const isLink = (s: ImageSource | undefined): s is { kind: 'link'; url: string } => s?.kind === 'link';
 
   function setIcon(value: string) {
@@ -47,138 +47,199 @@
       d.banners = list;
     });
   }
+
+  function addFromInput() {
+    const v = newLink.trim();
+    if (v.startsWith('https://')) addBanner({ kind: 'link', url: v });
+    else if (images.includes(v)) addBanner({ kind: 'file', path: v });
+    else return;
+    newLink = '';
+  }
 </script>
 
-<section class="card">
-  <h3>런처 꾸미기</h3>
-  <p class="muted small">
-    플레이어 런처의 서버 아이콘과 홈 배경 슬라이드예요. <span class="mono">files/</span> 폴더의 이미지(PNG·JPEG·WebP)는 게시할 때 함께 올라가고,
-    이미지 호스팅 링크는 주소만 적혀서 그 이미지를 바꾸면 런처에도 바로 바뀌어요. 바꾼 뒤 다시 게시하면 런처가 새로 불러와요.
-  </p>
-
-  <div class="block">
-    <span class="title">서버 아이콘 (정사각형 권장)</span>
-    <div class="row">
-      {#if isLink(p.icon)}<img class="thumb icon" src={p.icon.url} alt="" />{/if}
-      <select
-        class="grow"
-        value={p.icon ? (p.icon.kind === 'file' ? p.icon.path : 'link') : ''}
-        onchange={(e) => {
-          const v = e.currentTarget.value;
-          if (v !== 'link') setIcon(v);
-        }}
-      >
-        <option value="">없음 (서버 이름 첫 글자)</option>
-        {#each images as img}<option value={img}>files/{img}</option>{/each}
-        {#if isLink(p.icon)}<option value="link">링크: {p.icon.url}</option>{/if}
-      </select>
-    </div>
-    <div class="row">
-      <input class="grow mono" placeholder="또는 이미지 링크 https://…" onchange={(e) => e.currentTarget.value.trim() && setIcon(e.currentTarget.value.trim())} />
-    </div>
+<div
+  class="section-title"
+  title="files/ 폴더의 이미지(PNG·JPEG·WebP)는 게시할 때 함께 올라가요. 이미지 링크는 주소만 적혀서, 그 이미지를 바꾸면 런처에도 바로 바뀌어요."
+>
+  런처 꾸미기
+</div>
+<div class="group">
+  <div class="item-row">
+    {#if isLink(p.icon)}<img class="icon" src={p.icon.url} alt="" />{:else}<span class="icon empty-icon">{p.name.slice(0, 1)}</span>{/if}
+    <div class="text"><span class="title">서버 아이콘</span><span class="desc">정사각형 이미지</span></div>
+    <select
+      value={p.icon ? (p.icon.kind === 'file' ? p.icon.path : 'link') : ''}
+      onchange={(e) => {
+        const v = e.currentTarget.value;
+        if (v !== 'link') setIcon(v);
+      }}
+    >
+      <option value="">없음 (첫 글자)</option>
+      {#each images as img}<option value={img}>{img}</option>{/each}
+      {#if isLink(p.icon)}<option value="link">링크</option>{/if}
+    </select>
+    <input class="mono" placeholder="또는 https:// 링크" onchange={(e) => e.currentTarget.value.trim() && setIcon(e.currentTarget.value.trim())} />
   </div>
 
-  <div class="block">
-    <span class="title">배경 슬라이드 ({p.banners?.length ?? 0}/20, 16:9 권장)</span>
-    {#each p.banners ?? [] as b, i}
-      <div class="row slide">
-        <span class="muted small num">{i + 1}</span>
-        {#if b.kind === 'link'}<img class="thumb" src={b.url} alt="" />{:else}<span class="thumb file">파일</span>{/if}
-        <span class="mono grow name">{label(b)}</span>
-        <button class="ghost" onclick={() => move(i, -1)} disabled={i === 0} title="앞으로">↑</button>
-        <button class="ghost" onclick={() => move(i, 1)} disabled={i === (p.banners?.length ?? 0) - 1} title="뒤로">↓</button>
-        <button class="ghost danger" onclick={() => edit((d) => d.banners!.splice(i, 1))}>빼기</button>
+  <div class="slides-row">
+    <div class="row">
+      <div class="text grow">
+        <span class="title">배경 슬라이드</span>
+        <span class="desc">16:9 · {p.banners?.length ?? 0}/20장</span>
       </div>
-    {:else}
-      <p class="muted small">없으면 런처가 기본 색 배경을 보여 줘요.</p>
-    {/each}
-    <div class="row">
-      <select
-        class="grow"
-        onchange={(e) => {
-          const v = e.currentTarget.value;
-          if (v) addBanner({ kind: 'file', path: v });
-          e.currentTarget.value = '';
-        }}
-      >
-        <option value="">+ files/ 폴더의 이미지 더하기</option>
-        {#each images as img}<option value={img}>files/{img}</option>{/each}
-      </select>
+      <label class="secs" title="한 장 보여 주는 시간">
+        <input
+          type="number"
+          min="3"
+          max="600"
+          placeholder="8"
+          value={p.slideSeconds ?? ''}
+          onchange={(e) => edit((d) => (d.slideSeconds = e.currentTarget.value ? Number(e.currentTarget.value) : undefined))}
+        />
+        <span class="muted">초마다</span>
+      </label>
     </div>
-    <div class="row">
-      <input class="grow mono" bind:value={newLink} placeholder="+ 이미지 링크 https://…" />
-      <button
-        disabled={!newLink.trim().startsWith('https://')}
-        onclick={() => {
-          addBanner({ kind: 'link', url: newLink.trim() });
-          newLink = '';
-        }}>더하기</button
-      >
+    <div class="strip">
+      {#each p.banners ?? [] as b, i}
+        <div class="tile" title={label(b)}>
+          {#if b.kind === 'link'}<img src={b.url} alt="" />{:else}<span class="fname">{b.path}</span>{/if}
+          <div class="tools">
+            <button onclick={() => move(i, -1)} disabled={i === 0} title="앞으로">‹</button>
+            <button onclick={() => move(i, 1)} disabled={i === (p.banners?.length ?? 0) - 1} title="뒤로">›</button>
+            <button class="del" onclick={() => edit((d) => d.banners!.splice(i, 1))} title="빼기">×</button>
+          </div>
+        </div>
+      {/each}
+      <div class="tile add">
+        <input
+          class="mono"
+          list="look-images"
+          bind:value={newLink}
+          placeholder="이미지 링크"
+          onkeydown={(e) => e.key === 'Enter' && addFromInput()}
+        />
+        <button onclick={addFromInput} disabled={!newLink.trim()}>더하기</button>
+        <datalist id="look-images">
+          {#each images as img}<option value={img}></option>{/each}
+        </datalist>
+      </div>
     </div>
-    <label class="row small">
-      <span class="muted">한 장 보여 주는 시간</span>
-      <input
-        class="secs"
-        type="number"
-        min="3"
-        max="600"
-        placeholder="8"
-        value={p.slideSeconds ?? ''}
-        onchange={(e) => edit((d) => (d.slideSeconds = e.currentTarget.value ? Number(e.currentTarget.value) : undefined))}
-      />
-      <span class="muted">초</span>
-    </label>
   </div>
-  {#if images.length === 0}
-    <p class="muted small">프로젝트의 files/ 폴더에 이미지를 넣으면 여기서 고를 수 있어요(직접 만든 파일 탭의 폴더).</p>
-  {/if}
-</section>
+</div>
 
 <style>
-  section {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    margin-bottom: 12px;
-  }
-  p {
-    margin: 0;
-  }
-  .block {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--muted);
-  }
-  .thumb {
-    width: 64px;
+  .icon {
+    width: 36px;
     height: 36px;
+    border-radius: 10px;
     object-fit: cover;
-    border-radius: 6px;
-    background: var(--glass);
     flex: none;
+  }
+  .empty-icon {
     display: grid;
     place-items: center;
-    font-size: 11px;
+    font-weight: 700;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .item-row select {
+    width: 150px;
+  }
+  .slides-row {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px 14px;
+    border-top: 1px solid var(--separator);
+  }
+  .slides-row .text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .slides-row .title {
+    font-weight: 600;
+  }
+  .slides-row .desc {
+    font-size: 12.5px;
     color: var(--muted);
   }
-  .thumb.icon {
-    width: 36px;
-  }
-  .name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .num {
-    width: 16px;
-    text-align: right;
-  }
   .secs {
-    width: 80px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .secs input {
+    width: 70px;
+  }
+  .strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .tile {
+    position: relative;
+    width: 160px;
+    height: 90px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--glass);
+    display: grid;
+    place-items: center;
+  }
+  .tile img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .fname {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 0 8px;
+    text-align: center;
+    word-break: break-all;
+  }
+  .tools {
+    position: absolute;
+    inset: auto 4px 4px auto;
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .tile:hover .tools {
+    opacity: 1;
+  }
+  .tools button {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 7px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .tools button.del:hover:not(:disabled) {
+    background: #c42b1c;
+  }
+  .tile.add {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px;
+    border: 1px dashed var(--glass-border);
+    background: transparent;
+  }
+  .tile.add input {
+    width: 100%;
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+  .tile.add button {
+    padding: 4px 10px;
+    font-size: 13px;
   }
 </style>

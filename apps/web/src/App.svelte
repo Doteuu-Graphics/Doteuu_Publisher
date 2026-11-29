@@ -90,7 +90,7 @@
           <span class="badge">{p.name.slice(0, 1)}</span>
           <span class="nav-text">
             <span class="name">{p.name}</span>
-            <span class="meta">{p.minecraft} · 서버 {p.servers} · 항목 {p.items}</span>
+            <span class="meta">{p.minecraft} · 서버 {p.servers}</span>
           </span>
         </button>
       {/each}
@@ -98,7 +98,6 @@
         <span class="badge plus">+</span>
         <span class="name">새 서버 만들기</span>
       </button>
-      <div class="foot muted small">Dot Publisher {version}</div>
     </aside>
 
     <main>
@@ -314,10 +313,6 @@
   .add .name {
     color: var(--muted);
     font-weight: 500;
-  }
-  .foot {
-    margin-top: auto;
-    padding: 10px;
   }
   main {
     flex: 1;

@@ -3,6 +3,7 @@
   import { app } from '../lib/state.svelte';
   import { github } from '../lib/github.svelte';
   import { onMount } from 'svelte';
+  import LauncherLook from './LauncherLook.svelte';
 
   const p = $derived(app.current!);
 
@@ -31,13 +32,9 @@
       }),
     );
     if (!r) return;
-    if (r.repo.private) checkMsg = { tone: 'danger', text: '비공개 저장소예요. 플레이어가 파일을 받을 수 없으니 공개 저장소를 쓰세요.' };
+    if (r.repo.private) checkMsg = { tone: 'danger', text: '비공개 저장소예요. 플레이어가 파일을 받으려면 공개 저장소여야 해요.' };
     else if (!r.repo.canPush) checkMsg = { tone: 'danger', text: '이 저장소에 쓸 권한이 없어요.' };
-    else
-      checkMsg = {
-        tone: 'ok',
-        text: `${r.repo.fullName} — 올릴 수 있어요. ${r.pages ? `Pages: ${r.pages}` : 'Pages는 처음 게시할 때 켜요(권한이 없으면 저장소 설정에서 직접 켜세요).'}`,
-      };
+    else checkMsg = { tone: 'ok', text: `${r.repo.fullName}에 올릴 수 있어요.${r.pages ? ` Pages: ${r.pages}` : ''}` };
   }
 
   onMount(async () => {
@@ -59,141 +56,162 @@
     if (!r) return;
     draft = { ...draft, owner: r.owner, repo: r.name, branch: 'main' };
     saveStorage(true);
-    checkMsg = { tone: 'ok', text: `${r.owner}/${r.name}를 만들어 연결했어요.${r.pages ? ` Pages: ${r.pages}` : ''}` };
+    checkMsg = { tone: 'ok', text: `${r.owner}/${r.name}를 만들어 연결했어요.` };
   }
 
   function saveStorage(on: boolean) {
     edit((d) => {
-      d.storage = on ? { ...draft, owner: draft.owner.trim(), repo: draft.repo.trim(), branch: draft.branch.trim() || 'main', release: draft.release.trim() || 'dot-files' } : undefined;
+      d.storage = on
+        ? {
+            ...draft,
+            owner: draft.owner.trim(),
+            repo: draft.repo.trim(),
+            branch: draft.branch.trim() || 'main',
+            release: draft.release.trim() || 'dot-files',
+          }
+        : undefined;
     });
   }
+
+  const kind = $derived(
+    hostKind(p.address.host) === 'unreachable' || (p.bedrock && hostKind(p.bedrock.host) === 'unreachable')
+      ? 'unreachable'
+      : hostKind(p.address.host) === 'publicIp' || (p.bedrock && hostKind(p.bedrock.host) === 'publicIp')
+        ? 'publicIp'
+        : 'name',
+  );
 </script>
 
-<section class="card grid">
-  <label class="field"><span>이름</span><input value={p.name} onchange={(e) => edit((d) => (d.name = e.currentTarget.value.trim()))} /></label>
-  <label class="field"><span>식별자</span><input class="mono" value={p.id} disabled /></label>
-  <label class="field wide">
-    <span>설명 (런처에 보여요)</span>
-    <input value={p.description ?? ''} onchange={(e) => edit((d) => (d.description = e.currentTarget.value.trim()))} />
-  </label>
-  <label class="field">
-    <span>배포 버전 (게시할 때 명세에 적혀요)</span>
+<div class="section-title"><span class="grow">기본</span><span class="mono id" title="식별자">{p.id}</span></div>
+<div class="group">
+  <div class="item-row">
+    <div class="text"><span class="title">이름</span></div>
+    <input value={p.name} onchange={(e) => edit((d) => (d.name = e.currentTarget.value.trim()))} />
+  </div>
+  <div class="item-row">
+    <div class="text"><span class="title">설명</span><span class="desc">런처에 보여요</span></div>
+    <input class="wide" value={p.description ?? ''} onchange={(e) => edit((d) => (d.description = e.currentTarget.value.trim()))} />
+  </div>
+  <div class="item-row">
+    <div class="text"><span class="title">배포 버전</span></div>
     <input value={p.version} onchange={(e) => edit((d) => (d.version = e.currentTarget.value.trim()))} />
-  </label>
-  <label class="field">
-    <span>마인크래프트 버전</span>
+  </div>
+  <div class="item-row">
+    <div class="text"><span class="title">마인크래프트</span></div>
     <input value={p.minecraft} onchange={(e) => edit((d) => (d.minecraft = e.currentTarget.value.trim()))} />
-  </label>
+  </div>
   {#if p.loader}
-    <label class="field">
-      <span>{p.loader.type} 로더 버전</span>
+    <div class="item-row">
+      <div class="text"><span class="title">{p.loader.type} 로더</span></div>
       <input value={p.loader.version} onchange={(e) => edit((d) => (d.loader!.version = e.currentTarget.value.trim()))} />
-    </label>
-  {/if}
-</section>
-
-<section class="card grid">
-  <label class="field">
-    <span>접속 주소</span>
-    <input value={p.address.host} onchange={(e) => edit((d) => (d.address.host = e.currentTarget.value.trim()))} />
-  </label>
-  <label class="field">
-    <span>포트</span>
-    <input value={p.address.port ?? ''} onchange={(e) => edit((d) => (d.address.port = num(e.currentTarget.value)))} />
-  </label>
-  {#if hostKind(p.address.host) === 'unreachable' || (p.bedrock && hostKind(p.bedrock.host) === 'unreachable')}
-    <div class="note danger wide">집 안·이 PC에서만 닿는 주소예요(192.168.x.x, localhost 등). 바깥 플레이어는 접속할 수 없어요. 도메인이나 외부 주소를 적으세요.</div>
-  {:else if hostKind(p.address.host) === 'publicIp' || (p.bedrock && hostKind(p.bedrock.host) === 'publicIp')}
-    <div class="note warn wide">
-      IP 주소는 공개 배포 파일(<span class="mono">distribution.json</span>)에 그대로 올라가 누구나 볼 수 있고, GitHub에 올리면 나중에 바꿔도 기록에 남아요. 집 공유기의
-      주소라면 <strong>도메인</strong>(예: play.내도메인.com → 이 IP)을 쓰는 걸 권해요. IP가 바뀌어도 다시 게시할 필요가 없어요.
-      <label class="row consent">
-        <input type="checkbox" checked={!!p.allowIpAddress} onchange={(e) => edit((d) => (d.allowIpAddress = e.currentTarget.checked || undefined))} />
-        알고 있어요. 이 IP를 공개해도 돼요.
-      </label>
     </div>
   {/if}
-  {#if p.bedrock}
-    <label class="field">
-      <span>베드락 주소</span>
-      <input value={p.bedrock.host} onchange={(e) => edit((d) => (d.bedrock!.host = e.currentTarget.value.trim()))} />
-    </label>
-    <label class="field">
-      <span>베드락 포트</span>
-      <input value={p.bedrock.port ?? ''} onchange={(e) => edit((d) => (d.bedrock!.port = num(e.currentTarget.value)))} />
-    </label>
-  {/if}
-  <label class="field wide">
-    <span>배포 폴더 (프로젝트 폴더 기준 상대 경로 또는 절대 경로)</span>
-    <input class="mono" value={p.publishDir} onchange={(e) => edit((d) => (d.publishDir = e.currentTarget.value.trim()))} />
-  </label>
-</section>
+</div>
 
-<section class="card">
-  <h3>올릴 곳</h3>
-  <p class="muted small">
-    게시할 때 배포 폴더를 GitHub 공개 저장소에 올려요. <span class="mono">distribution.json</span>과 명세는 저장소(GitHub Pages)에, 직접 만든 파일·언어 팩은
-    릴리스에 올라가요. 비워 두면 배포 폴더만 만들고, 웹 폴더에 직접 올리면 돼요.
-  </p>
+<div class="section-title">접속</div>
+<div class="group">
+  <div class="item-row">
+    <div class="text"><span class="title">자바 주소</span></div>
+    <input value={p.address.host} onchange={(e) => edit((d) => (d.address.host = e.currentTarget.value.trim()))} />
+    <input class="port" placeholder="25565" value={p.address.port ?? ''} onchange={(e) => edit((d) => (d.address.port = num(e.currentTarget.value)))} />
+  </div>
+  {#if p.bedrock}
+    <div class="item-row">
+      <div class="text"><span class="title">베드락 주소</span></div>
+      <input value={p.bedrock.host} onchange={(e) => edit((d) => (d.bedrock!.host = e.currentTarget.value.trim()))} />
+      <input class="port" placeholder="19132" value={p.bedrock.port ?? ''} onchange={(e) => edit((d) => (d.bedrock!.port = num(e.currentTarget.value)))} />
+    </div>
+  {/if}
+</div>
+{#if kind === 'unreachable'}
+  <div class="note danger gap">이 PC나 집 안에서만 닿는 주소예요. 도메인이나 외부 주소를 적으세요.</div>
+{:else if kind === 'publicIp'}
+  <div
+    class="note warn gap"
+    title="IP는 공개 배포 파일에 그대로 올라가고, GitHub에 올리면 나중에 바꿔도 기록에 남아요. 도메인(예: play.내도메인.com)을 쓰면 IP가 바뀌어도 다시 게시할 필요가 없어요."
+  >
+    <label class="row">
+      <input type="checkbox" checked={!!p.allowIpAddress} onchange={(e) => edit((d) => (d.allowIpAddress = e.currentTarget.checked || undefined))} />
+      <span>IP 주소가 공개돼요. 도메인을 권해요 — 그래도 이 IP를 쓸게요</span>
+    </label>
+  </div>
+{/if}
+
+<LauncherLook />
+
+<div class="section-title">
+  <span class="grow">올릴 곳</span>
+  <span class="status">{p.storage ? `${p.storage.owner}/${p.storage.repo}` : '이 PC의 배포 폴더만'}</span>
+</div>
+<div class="group">
   {#if github.connected && github.repos}
-    <div class="row">
-      <select class="grow" value={p.storage ? `${p.storage.owner}/${p.storage.repo}` : ''} onchange={(e) => pickRepo(e.currentTarget.value)}>
-        <option value="" disabled>내 저장소에서 고르기</option>
+    <div class="item-row">
+      <div class="text"><span class="title">GitHub 저장소</span><span class="desc">공개 저장소에 올리고 Pages로 나눠 줘요</span></div>
+      <select class="wide" value={p.storage ? `${p.storage.owner}/${p.storage.repo}` : ''} onchange={(e) => pickRepo(e.currentTarget.value)}>
+        <option value="" disabled>저장소 고르기</option>
         {#each github.repos as r (r.fullName)}
-          <option value={r.fullName}>{r.fullName}{r.dot ? ' · 도트 퍼블리셔' : ''}{r.private ? ' · 비공개' : ''}</option>
+          <option value={r.fullName}>{r.fullName}{r.private ? ' (비공개)' : ''}</option>
         {/each}
       </select>
     </div>
-    <div class="row">
-      <input class="mono grow" bind:value={createName} placeholder={`새 저장소 이름 (비우면 ${p.id}-dist)`} />
-      <button onclick={createAndUse} disabled={app.busy}>새로 만들어 쓰기</button>
+    <div class="item-row">
+      <div class="text"><span class="title">새 저장소</span></div>
+      <input class="mono" bind:value={createName} placeholder={`${p.id}-dist`} />
+      <button onclick={createAndUse} disabled={app.busy}>만들어 쓰기</button>
     </div>
-    <p class="muted small">직접 적으려면 아래 칸을 쓰세요.</p>
   {:else if !github.connected}
-    <p class="muted small">오른쪽 위 계정에서 GitHub를 연결하면 저장소를 고르거나 새로 만들 수 있어요.</p>
+    <div class="item-row">
+      <div class="text"><span class="title">GitHub</span><span class="desc">연결하면 저장소를 고르거나 만들 수 있어요</span></div>
+      <button class="primary" onclick={() => (app.view = 'account')}>연결하기</button>
+    </div>
   {/if}
-  <div class="grid">
-    <label class="field"><span>소유자 (계정 또는 조직)</span><input class="mono" bind:value={draft.owner} placeholder="example-org" /></label>
-    <label class="field"><span>저장소</span><input class="mono" bind:value={draft.repo} placeholder="dot-dist" /></label>
-    <label class="field"><span>브랜치</span><input class="mono" bind:value={draft.branch} /></label>
-    <label class="field"><span>릴리스 태그 (파일 보관)</span><input class="mono" bind:value={draft.release} /></label>
+  <div class="item-row">
+    <div class="text"><span class="title">배포 폴더</span></div>
+    <input class="mono wide" value={p.publishDir} title="프로젝트 폴더 기준 상대 경로 또는 절대 경로" onchange={(e) => edit((d) => (d.publishDir = e.currentTarget.value.trim()))} />
   </div>
-  {#if checkMsg}<div class="note {checkMsg.tone}">{checkMsg.text}</div>{/if}
-  <div class="row">
-    <button onclick={checkRepo} disabled={app.busy || !draft.owner.trim() || !draft.repo.trim()}>저장소 확인</button>
-    <span class="grow small muted">{p.storage ? `지금: GitHub ${p.storage.owner}/${p.storage.repo}` : '지금: 배포 폴더만'}</span>
-    {#if p.storage}<button class="ghost danger" onclick={() => saveStorage(false)}>올리지 않기</button>{/if}
-    <button class="primary" onclick={() => saveStorage(true)} disabled={!draft.owner.trim() || !draft.repo.trim()}>저장</button>
+</div>
+{#if checkMsg}<div class="note {checkMsg.tone} gap">{checkMsg.text}</div>{/if}
+<details class="more">
+  <summary>직접 적기</summary>
+  <div class="group">
+    <div class="item-row"><div class="text"><span class="title">소유자</span></div><input class="mono" bind:value={draft.owner} placeholder="example-org" /></div>
+    <div class="item-row"><div class="text"><span class="title">저장소</span></div><input class="mono" bind:value={draft.repo} placeholder="dot-dist" /></div>
+    <div class="item-row"><div class="text"><span class="title">브랜치</span></div><input class="mono" bind:value={draft.branch} /></div>
+    <div class="item-row"><div class="text"><span class="title">릴리스 태그</span></div><input class="mono" bind:value={draft.release} /></div>
+    <div class="item-row">
+      <span class="grow"></span>
+      {#if p.storage}<button class="ghost danger" onclick={() => saveStorage(false)}>올리지 않기</button>{/if}
+      <button onclick={checkRepo} disabled={app.busy || !draft.owner.trim() || !draft.repo.trim()}>확인</button>
+      <button class="primary" onclick={() => saveStorage(true)} disabled={!draft.owner.trim() || !draft.repo.trim()}>저장</button>
+    </div>
   </div>
-  <p class="muted small">GitHub 계정은 오른쪽 위 계정에서 연결해요.</p>
-</section>
+</details>
 
-<section class="card">
-  <h3>선택 설치 묶음</h3>
-  <p class="muted small">플레이어가 런처에서 켜고 끌 수 있는 묶음이에요 (예: 쉐이더).</p>
+<div class="section-title" title="플레이어가 런처에서 켜고 끌 수 있는 묶음이에요 (예: 쉐이더)">선택 설치 묶음</div>
+<div class="group">
   {#each p.groups as g, i (g.id)}
-    <div class="row group">
-      <input value={g.name} onchange={(e) => edit((d) => (d.groups[i].name = e.currentTarget.value))} />
+    <div class="item-row">
+      <input class="name" value={g.name} onchange={(e) => edit((d) => (d.groups[i].name = e.currentTarget.value))} />
+      <input class="grow-input" value={g.description ?? ''} placeholder="설명" onchange={(e) => edit((d) => (d.groups[i].description = e.currentTarget.value))} />
       <input
-        class="grow"
-        value={g.description ?? ''}
-        placeholder="설명"
-        onchange={(e) => edit((d) => (d.groups[i].description = e.currentTarget.value))}
+        type="checkbox"
+        class="switch"
+        title="처음부터 켜기"
+        checked={g.default}
+        onchange={(e) => edit((d) => (d.groups[i].default = e.currentTarget.checked))}
       />
-      <label class="row small">
-        <input type="checkbox" checked={g.default} onchange={(e) => edit((d) => (d.groups[i].default = e.currentTarget.checked))} /> 처음부터
-        켜기
-      </label>
       <button
-        class="ghost danger"
+        class="icon-btn danger"
         disabled={p.items.some((it) => it.placements.some((x) => x.group === g.id))}
-        title="쓰는 항목이 있으면 뺄 수 없어요"
-        onclick={() => edit((d) => d.groups.splice(i, 1))}>빼기</button
+        title="빼기 (쓰는 항목이 있으면 뺄 수 없어요)"
+        onclick={() => edit((d) => d.groups.splice(i, 1))}
       >
+        <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" /></svg>
+      </button>
     </div>
   {/each}
-  <div class="row">
-    <input class="mono" bind:value={newGroup} placeholder="새 묶음 식별자 (예: hd-textures)" />
+  <div class="item-row">
+    <input class="mono grow-input" bind:value={newGroup} placeholder="새 묶음 식별자 (예: shaders)" />
     <button
       disabled={!newGroup.trim()}
       onclick={() => {
@@ -203,28 +221,42 @@
       }}>더하기</button
     >
   </div>
-</section>
+</div>
 
 <style>
-  section {
-    margin-bottom: 12px;
+  .id,
+  .status {
+    font-size: 12px;
+    font-weight: 400;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
+  .item-row input.wide,
+  .item-row select.wide {
+    width: 320px;
   }
-  .wide {
-    grid-column: 1 / -1;
+  .item-row input.port {
+    width: 90px;
   }
-  .consent {
+  .item-row input.name {
+    width: 160px;
+  }
+  .item-row input.grow-input {
+    flex: 1;
+    width: auto;
+  }
+  .gap {
     margin-top: 8px;
-    color: var(--text);
   }
-  .group {
-    margin: 8px 0;
+  .more {
+    margin-top: 8px;
   }
-  p {
-    margin: 4px 0 10px;
+  .more summary {
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--muted);
+    padding: 4px 2px;
+    width: max-content;
+  }
+  .more .group {
+    margin-top: 6px;
   }
 </style>

@@ -12,7 +12,9 @@
   let port = $state('');
   let crossplay = $state(false);
   let bedrockHost = $state('');
-  let bedrockPort = $state('19132');
+  // 비우면 자동: 도트 서버 엔진의 Geyser는 프록시 포트의 다음 번호 (포트가 없으면 Geyser 기본 19132)
+  let bedrockPort = $state('');
+  const autoBedrockPort = $derived(port.trim() ? String(Number(port) + 1) : '19132');
   let layout = $state<'single' | 'network'>('network');
   let singleSoftware = $state<SoftwareName>('paper');
   let singleVersion = $state('');
@@ -65,7 +67,7 @@
       minecraft: minecraft.trim(),
       loader: loader === 'none' ? null : { type: loader, version: loaderVersion.trim() },
       address: { host: host.trim(), port: portNum },
-      bedrock: crossplay ? { host: (bedrockHost || host).trim(), port: Number(bedrockPort) || 19132 } : null,
+      bedrock: crossplay ? { host: (bedrockHost || host).trim(), port: Number(bedrockPort) || Number(autoBedrockPort) } : null,
       layout:
         layout === 'single'
           ? { kind: 'single', software: { name: singleSoftware, version: (singleVersion || minecraft).trim() } }
@@ -123,7 +125,10 @@
     <label class="row check"><input type="checkbox" bind:checked={crossplay} /> 베드락으로도 들어올 수 있어요 (Geyser)</label>
     {#if crossplay}
       <label class="field"><span>베드락 주소 (비우면 같은 주소)</span><input bind:value={bedrockHost} /></label>
-      <label class="field"><span>베드락 포트</span><input bind:value={bedrockPort} inputmode="numeric" /></label>
+      <label class="field">
+        <span>베드락 포트 (비우면 {autoBedrockPort})</span><input bind:value={bedrockPort} inputmode="numeric" placeholder={autoBedrockPort} />
+        <small>도트 서버 엔진의 네트워크는 프록시 포트 다음 번호예요.</small>
+      </label>
     {/if}
   </div>
 

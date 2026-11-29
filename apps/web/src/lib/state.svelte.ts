@@ -50,14 +50,28 @@ class AppState {
   }
 
   /** 화면에서 고친 프로젝트를 저장한다. 실패하면 저장된 상태로 되돌린다 */
+  /** 저장은 한 번에 하나씩: 빨리 이어서 고쳐도 앞의 변경이 덮이지 않게 */
+  private saving: Promise<void> = Promise.resolve();
+  private saveSeq = 0;
+
   async save(p: Project) {
     this.error = '';
-    try {
-      this.replace(await call<Project>('projects.save', { project: $state.snapshot(p) }));
-    } catch (e) {
-      this.error = (e as Error).message;
-      await this.open(p.id);
-    }
+    const draft = $state.snapshot(p) as Project;
+    // 다음 편집이 이 변경을 바탕으로 하도록 화면부터 바꾼다
+    this.current = draft;
+    const seq = ++this.saveSeq;
+    const run = this.saving.then(async () => {
+      try {
+        const saved = await call<Project>('projects.save', { project: draft });
+        // 그사이 더 새 편집이 있으면 화면은 그것을 남긴다
+        if (seq === this.saveSeq) this.replace(saved);
+      } catch (e) {
+        this.error = (e as Error).message;
+        await this.open(p.id);
+      }
+    });
+    this.saving = run;
+    await run;
   }
 
   /** 오류를 화면 위에 보여 주는 실행 */

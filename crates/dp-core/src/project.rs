@@ -50,6 +50,24 @@ pub struct Project {
     /// (the publish folder is public and git history keeps it)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_ip_address: bool,
+    /// Server icon shown in the launcher (Core C-7)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ImageSource>,
+    /// Background slides shown in the launcher, in order (Core C-7)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banners: Vec<ImageSource>,
+    /// Seconds per slide (3–600); the launcher's default when unset
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide_seconds: Option<u64>,
+}
+
+/// A decoration image: a file in the project's `files/` (published with a hash) or a link to an
+/// image elsewhere (published as a plain link; changing the image there changes it in launchers)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ImageSource {
+    File { path: String },
+    Link { url: String },
 }
 
 fn default_publish_dir() -> String {
@@ -340,6 +358,9 @@ impl Project {
             publish_dir: default_publish_dir(),
             storage: None,
             allow_ip_address: false,
+            icon: None,
+            banners: Vec::new(),
+            slide_seconds: None,
         };
         project.validate()?;
         Ok(project)

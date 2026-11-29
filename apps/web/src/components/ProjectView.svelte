@@ -6,6 +6,7 @@
   import FilesTab from './FilesTab.svelte';
   import PublishTab from './PublishTab.svelte';
   import SettingsTab from './SettingsTab.svelte';
+  import LauncherLook from './LauncherLook.svelte';
 
   const p = $derived(app.current!);
 </script>
@@ -24,7 +25,7 @@
   {:else if app.tab === 'files'}<FilesTab />
   {:else if app.tab === 'servers'}<ServersTab />
   {:else if app.tab === 'publish'}<PublishTab />
-  {:else}<SettingsTab />{/if}
+  {:else}<LauncherLook /><SettingsTab />{/if}
 {/key}
 
 <style>

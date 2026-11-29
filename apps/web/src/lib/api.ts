@@ -111,7 +111,11 @@ export interface Project {
   publishDir: string;
   storage?: Storage;
   allowIpAddress?: boolean;
+  icon?: ImageSource;
+  banners?: ImageSource[];
+  slideSeconds?: number;
 }
+export type ImageSource = { kind: 'file'; path: string } | { kind: 'link'; url: string };
 
 /** 공개 파일에 올라갈 주소의 종류 (dp-core check::host_kind와 같은 규칙) */
 export function hostKind(host: string): 'name' | 'publicIp' | 'unreachable' {

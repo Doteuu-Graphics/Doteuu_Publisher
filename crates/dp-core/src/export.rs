@@ -308,6 +308,8 @@ fn head(project: &Project, format: &str, id: &str, name: &str, created: &str) ->
 
 /// Manifest bodies per destination, without writing anything
 struct Built {
+    icon: Option<Value>,
+    banners: Vec<Value>,
     client: Value,
     servers: Vec<(String, Value)>,
     objects: Vec<(String, Vec<u8>)>,
@@ -469,7 +471,83 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
     let mut objects: Vec<(String, Vec<u8>)> = entries.into_iter().filter_map(|e| e.object).collect();
     objects.sort_by(|a, b| a.0.cmp(&b.0));
     objects.dedup_by(|a, b| a.0 == b.0);
+    // launcher decoration (Core C-7): files become objects with a hash, links stay links
+    let mut image = |src: &crate::project::ImageSource, what: &str| -> Option<Value> {
+        let fail = |message: String| Problem {
+            item: Some(what.to_owned()),
+            target: CLIENT.into(),
+            message,
+        };
+        match src {
+            crate::project::ImageSource::Link { url } => {
+                if !url.starts_with("https://") || url.contains(char::is_whitespace) {
+                    problems.push(fail(format!("{url}: 이미지 링크는 https:// 주소여야 해요")));
+                    return None;
+                }
+                Some(json!({ "url": url }))
+            }
+            crate::project::ImageSource::File { path } => {
+                if let Err(m) = check_path(path) {
+                    problems.push(fail(m));
+                    return None;
+                }
+                let lower = path.to_ascii_lowercase();
+                if ![".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.ends_with(e)) {
+                    problems.push(fail(format!("{path}: PNG·JPEG·WebP 이미지만 쓸 수 있어요")));
+                    return None;
+                }
+                let file = project_dir.join(FILES_DIR).join(path);
+                let bytes = match std::fs::read(&file) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        problems.push(fail(format!("{FILES_DIR}/{path}가 없어요")));
+                        return None;
+                    }
+                };
+                if bytes.len() > 16 * 1024 * 1024 {
+                    problems.push(fail(format!("{path}: 이미지는 16MiB보다 작아야 해요")));
+                    return None;
+                }
+                let sha = sha256_hex(&bytes);
+                let url = match &project.storage {
+                    Some(s) => s.object_url(crate::github::WEB, &sha),
+                    None => object_url(&sha),
+                };
+                let v = json!({ "url": url, "size": bytes.len(), "hashes": { "sha256": sha } });
+                objects.push((sha, bytes));
+                Some(v)
+            }
+        }
+    };
+    let icon = project.icon.as_ref().and_then(|i| image(i, "서버 아이콘"));
+    let banners: Vec<Value> = project
+        .banners
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| image(b, &format!("배경 {}", i + 1)))
+        .collect();
+    if project.banners.len() > 20 {
+        problems.push(Problem {
+            item: None,
+            target: CLIENT.into(),
+            message: "배경 슬라이드는 20장까지예요".into(),
+        });
+    }
+    if project.slide_seconds.is_some_and(|s| !(3..=600).contains(&s)) {
+        problems.push(Problem {
+            item: None,
+            target: CLIENT.into(),
+            message: "슬라이드 시간은 3~600초예요".into(),
+        });
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    objects.sort_by(|a, b| a.0.cmp(&b.0));
+    objects.dedup_by(|a, b| a.0 == b.0);
     Ok(Built {
+        icon,
+        banners,
         client: Value::Object(client),
         servers,
         objects,
@@ -603,6 +681,20 @@ pub fn publish(project: &Project, project_dir: &Path) -> std::result::Result<Pub
     };
     e.insert("channels".into(), json!(channels));
     e.insert("defaultChannel".into(), json!(project.channel.id));
+    e.remove("banner");
+    match &built.icon {
+        Some(v) => e.insert("icon".into(), v.clone()),
+        None => e.remove("icon"),
+    };
+    if built.banners.is_empty() {
+        e.remove("banners");
+    } else {
+        e.insert("banners".into(), json!(built.banners));
+    }
+    match project.slide_seconds {
+        Some(s) => e.insert("slideSeconds".into(), json!(s)),
+        None => e.remove("slideSeconds"),
+    };
     let at = old.unwrap_or(servers.len()).min(servers.len());
     servers.insert(at, entry);
     dist["updatedAt"] = json!(created);
@@ -717,6 +809,42 @@ mod tests {
         assert_eq!(again.objects_written, 0);
         let dist2: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
         assert_eq!(dist2["servers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn publishes_icons_and_slides() {
+        use crate::project::ImageSource;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = with_items(tmp.path());
+        std::fs::write(tmp.path().join("files/icon.png"), b"png-bytes").unwrap();
+        p.icon = Some(ImageSource::File {
+            path: "icon.png".into(),
+        });
+        p.banners = vec![ImageSource::Link {
+            url: "https://images.example.com/a.jpg".into(),
+        }];
+        p.slide_seconds = Some(10);
+        let Ok(_) = publish(&p, tmp.path()) else {
+            panic!("publish failed")
+        };
+        let out = tmp.path().join("publish");
+        let dist: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
+        let s = &dist["servers"][0];
+        let icon_url = s["icon"]["url"].as_str().unwrap();
+        assert!(out.join(icon_url).is_file());
+        assert_eq!(s["icon"]["size"], 9);
+        assert_eq!(s["banners"], json!([{ "url": "https://images.example.com/a.jpg" }]));
+        assert_eq!(s["slideSeconds"], 10);
+        // bad images are problems, not silent
+        p.banners = vec![
+            ImageSource::Link {
+                url: "http://images.example.com/a.jpg".into(),
+            },
+            ImageSource::File {
+                path: "nope.gif".into(),
+            },
+        ];
+        assert_eq!(check(&p, tmp.path()).len(), 2);
     }
 
     #[test]

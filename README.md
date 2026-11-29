@@ -17,6 +17,10 @@
 - 데스크톱 개발 실행: `cd apps/desktop && npx tauri dev`
 - 코어 테스트: `cargo test -p dp-core`
 
+## Code signing policy
+
+Windows 릴리스는 [SignPath Foundation](https://signpath.org)의 무료 오픈소스 서명으로 서명한다(신청 중). 서명 범위·승인자·개인정보 처리: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+
 ## 라이선스
 
 [GNU GPL v3.0 only](LICENSE)에 **7조 추가 조항**([NOTICE](NOTICE))을 더해 배포한다.

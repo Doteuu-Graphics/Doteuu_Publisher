@@ -1,35 +1,139 @@
-# Dot Publisher
+# 도트 퍼블리셔 (Dot Publisher)
 
-**dot.** 생태계의 배포 관리자 — 서버와 클라이언트의 실행 환경을 한 번 정의하고, 서버용·클라이언트용 배포 명세를 만들어 올린다.
+서버 관리자가 **"우리 서버에는 이 모드·플러그인·설정, 플레이어에게는 이 모드·설정"** 을 한 번만 정하면,
+서버용·플레이어용 배포 파일을 만들어 **GitHub에 자동으로 올려 주는** 프로그램이에요.
+플레이어는 [도트 런처](https://github.com/Doteuu-Graphics/Doteuu_Launcher)에 주소 한 줄만 넣으면 되고, 서버는 [도트 서버 엔진](https://github.com/Doteuu-Graphics/Doteuu_ServerEngine)이 같은 주소로 맞춰져요.
 
-- 상태: 개발 중 (P0: 프로젝트 만들기, Modrinth 모드·플러그인 자동 분류, 배포 폴더 게시)
-- 생태계 원칙과 연동 계약: `Doteuu_Core/docs/ECOSYSTEM.md`
+> **소스 코드를 고칠 필요가 없어요.** 공식 설치 파일을 받아 그대로 쓰면 돼요.
+> 서버 구성, 모드, 번역, 공지, 런처 꾸미기, 올릴 저장소까지 모두 프로그램 화면에서 정해요.
 
-## 하는 일
-- 런처 서버 목록에 보일 서버(단일 서버 또는 Velocity 프록시 + Paper 서버 여럿)를 만든다.
-- Modrinth에서 모드·플러그인·리소스팩·쉐이더를 골라 넣으면, 버전 정보(로더·`environment`)로 **클라이언트·서버 중 어디에 들어갈지** 정하고 대상마다 맞는 파일을 고른다(예: 클라이언트는 Fabric 모드, Paper 서버는 플러그인, 프록시는 Velocity 플러그인).
-- 설정 폴더·`options.txt` 같은 직접 만든 파일도 함께 보낸다.
-- 게시하면 `distribution.json`, 클라이언트 명세, 서버마다 서버 명세가 든 배포 폴더를 만든다(형식: `Doteuu_Core`의 배포 명세 v1). 도트 런처와 도트 서버 엔진이 이 폴더를 읽는다.
+> 현재 상태: **개발 중 · 첫 정식 릴리스 준비 중** (Windows).
 
-## 개발
-- 필요: Rust stable, Node.js 24
-- `apps/web`, `apps/desktop`에서 각각 `npm install`
-- 데스크톱 개발 실행: `cd apps/desktop && npx tauri dev`
+## 이런 걸 할 수 있어요
+- **프로젝트 = 런처 하나의 서버 목록.** 프로젝트 안에 서버를 여러 개 넣으면 런처에 그 서버들이 순서대로 보여요.
+- **Modrinth에서 찾아 넣기**: 모드·플러그인·리소스팩·쉐이더를 넣으면 **클라이언트·서버 중 어디에 들어갈지** 자동으로 정하고, 대상마다 맞는 파일을 골라요(클라이언트는 Fabric 모드, Paper 서버는 플러그인, 프록시는 Velocity 플러그인). 필요한 의존 모드도 함께 넣어요.
+- **한글화**: 모드·플러그인의 언어 파일을 열어 번역하고, 한국어 팩·직접 수정·별도 파일 중 하나로 내보내요.
+- **직접 만든 파일**: `options.txt`, 설정 폴더 등을 함께 보내요(늘 맞춤 / 처음 한 번만).
+- **공지**: 서버마다 런처에 보일 공지를 쓰고 고치고 지워요. 저장하면 **바로 GitHub에 올라가** 런처에 반영돼요.
+- **런처 꾸미기**: 서버 아이콘, 홈 배경 슬라이드.
+- **GitHub에 게시**: 저장소를 고르거나 새로 만들어, 배포 파일을 올리고 GitHub Pages 주소를 만들어 줘요. 다시 설치해도 저장소에서 프로젝트를 되살릴 수 있어요.
+
+---
+
+## 1. 설치하기
+1. [Releases](https://github.com/Doteuu-Graphics/Doteuu_Publisher/releases)에서 받아요. (첫 정식 릴리스 전에는 비어 있을 수 있어요.)
+   - `DotPublisher_<버전>_x64-setup.exe` — 설치형(보통은 이것)
+   - `DotPublisher_<버전>_x64_portable.zip` — 설치 없이(데이터는 폴더 안 `data\`)
+2. 설치 파일을 실행해요. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**(코드 서명 준비 중).
+3. **도트 퍼블리셔**를 실행하면 대시보드가 보여요.
+
+## 2. 처음부터 게시까지 (Step by Step)
+
+### 2-1. GitHub 계정 연결 (한 번만)
+배포 파일을 올릴 곳이에요. GitHub 계정이 없으면 <https://github.com>에서 먼저 만들어요.
+
+1. GitHub에서 **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. 권한을 골라요. 둘 중 하나:
+   - **퍼블리셔가 저장소를 만들게 하기(쉬움)**: Repository access **All repositories**, Permissions **Administration · Contents · Pages** 를 **Read and write**.
+   - **권한을 좁게**: GitHub에서 공개 저장소를 직접 하나 만들고, Repository access는 그 저장소만, Permissions **Contents · Pages** 를 Read and write.
+3. 만든 토큰(`github_pat_…`)을 복사해요. **토큰은 비밀번호와 같아요. 다른 사람에게 보여 주지 마세요.**
+4. 퍼블리셔 오른쪽 위 **계정 → 토큰으로 연결**에 붙여 넣고 **연결**. 토큰은 이 PC의 Windows 자격 증명 관리자에만 저장돼요.
+
+### 2-2. 프로젝트 만들기
+1. 왼쪽 **프로젝트 → 새 프로젝트**.
+2. 이름(예: `우리 서버`)을 넣으면 식별자가 자동으로 채워져요 → **만들고 서버 추가**.
+
+### 2-3. 서버 추가하기
+1. 이름, 마인크래프트 버전(예: `26.3`), 모드 로더(Fabric이면 최신 안정 버전이 자동으로 채워져요).
+2. **접속 주소**: 플레이어가 접속할 주소. 집 IP 대신 **도메인**(예: `play.example.com`)을 권해요 — 배포 파일은 공개돼서 누구나 볼 수 있거든요.
+3. 베드락 친구도 들어오게 하려면 **베드락 크로스플레이**를 켜요(서버 엔진 네트워크라면 베드락 포트는 자바 포트 + 1).
+4. **구성**: `네트워크`(Velocity 프록시 + Paper 서버 여럿) 또는 `서버 하나`.
+   - 네트워크의 Paper 서버 식별자(예: `lobby`·`life`·`wild`)는 **서버 엔진에서 만든 네트워크의 서버 이름과 같게** 해 두면 연결이 쉬워요.
+5. **만들기**. 프로젝트에 서버를 더 넣으려면 왼쪽 **서버 추가**를 반복해요.
+
+### 2-4. 모드·플러그인 넣기
+1. 서버 화면 **모드·플러그인** 탭 → 위쪽에서 종류(모드·플러그인·리소스팩·쉐이더)를 고르고 검색 → **넣기**.
+2. 넣은 항목을 누르면 대상별(클라이언트·프록시·로비…) 파일과 버전이 보여요. 필요 없는 곳은 **×**로 빼요.
+3. "주의" 배지가 있으면 눌러 읽어 보세요(예: 정식 버전이 없어 베타를 골랐어요).
+
+### 2-5. (선택) 한글화 · 파일 · 공지 · 꾸미기
+- **한글화** 탭: 왼쪽에서 모드를 고르고 → 언어 파일을 열어 번역 → **저장**.
+- **파일** 탭: 서버 폴더의 `files`에 넣어 둔 파일을 골라 **넣기**(처음 한 번만 / 늘 맞춤). 폴더 위치는 **다시 읽기** 버튼에 마우스를 올리면 보여요.
+- **공지** 탭: **새 공지** → 제목·썸네일·본문(마크다운) → **등록하고 올리기**.
+- **설정** 탭 → **런처 꾸미기**: 서버 아이콘, 배경 슬라이드(이미지 파일 또는 `https://` 이미지 링크).
+
+### 2-6. 올릴 곳 정하고 게시하기
+1. 프로젝트 화면 **설정 → 올릴 곳**에서 **GitHub 저장소**를 고르거나, **새 저장소 → 만들어 쓰기**.
+2. **게시** 탭 → **검사** → 문제가 없으면 **게시**.
+3. 끝나면 **런처에 넣을 주소**가 나와요. 예: `https://<계정>.github.io/<저장소>/distribution.json` → **복사**.
+   - "GitHub Pages가 꺼져 있어요"가 보이면 저장소 **Settings → Pages**에서 `main` / `(root)`를 켜요.
+4. 이 주소를 **플레이어**(도트 런처)와 **서버 PC**(도트 서버 엔진 배포 연결)에 알려 주면 끝이에요.
+
+> 모드를 바꾸면 다시 **게시**만 누르면 돼요. 플레이어 런처는 다음 실행 때, 서버는 엔진에서 "새 배포 확인 → 적용"으로 맞춰져요. 공지는 게시를 누르지 않아도 저장할 때 바로 올라가요.
+
+## 3. 도트 제품군은 어떻게 함께 동작하나요?
+
+```mermaid
+flowchart LR
+  P["도트 퍼블리셔<br/>(여기)"] -->|"게시"| G[("GitHub 저장소 + Pages<br/>distribution.json · 명세 · 공지")]
+  G -->|"배포 연결<br/>(서버용 명세)"| E["도트 서버 엔진<br/>서버에 플러그인·설정 적용"]
+  G -->|"서버 목록 주소<br/>(플레이어용 명세·공지)"| L["도트 런처<br/>모드·설정 맞추고 접속"]
+  E --> S(("마인크래프트 서버"))
+  L --> S
+```
+
+1. **퍼블리셔**가 서버마다 *서버용 명세*(플러그인·설정)와 *플레이어용 명세*(모드·설정), 그리고 서버 목록 `distribution.json`을 만들어 GitHub에 올려요. Modrinth 파일은 복사하지 않고 원본 주소와 해시만 적어요.
+2. **서버 엔진**은 배포 주소에서 자기 서버의 서버용 명세를 찾아, 파일 크기·해시를 확인하고 서버 폴더에 넣어요.
+3. **런처**는 같은 주소에서 서버 목록·공지·플레이어용 명세를 읽어, 플레이어 PC를 서버와 같은 환경으로 맞춘 뒤 접속시켜요.
+4. 파일 형식은 [Doteuu Core](https://github.com/Doteuu-Graphics/Doteuu_Core)에 공개돼 있어서, 퍼블리셔 없이 직접 만들어도 되고 다른 도구와 섞어 써도 돼요.
+
+## 4. 데이터는 어디에 저장되나요?
+- 설치형: `%APPDATA%\Doteuu\Dot Publisher\data` · 포터블: 폴더 안 `data\`
+- 게시할 때마다 프로젝트 파일·번역·공지가 저장소의 `.publisher/` 폴더에도 보관돼요(비밀값 없음). 다른 PC나 다시 설치한 뒤에는 **계정 → 배포 저장소 → 프로젝트 → 가져오기**로 되살려요.
+
+---
+
+## 개발자용: 소스에서 빌드하기
+
+일반 사용에는 필요 없어요.
+
+| 필요한 것 | 받는 곳 |
+| --- | --- |
+| Git | <https://git-scm.com> |
+| Rust (stable) | <https://rustup.rs> |
+| Visual Studio Build Tools — "C++를 사용한 데스크톱 개발" | <https://visualstudio.microsoft.com/visual-cpp-build-tools/> |
+| Node.js 24 | <https://nodejs.org> |
+
+```powershell
+git clone https://github.com/Doteuu-Graphics/Doteuu_Publisher.git
+cd Doteuu_Publisher
+npm ci --prefix apps/web
+npm ci --prefix apps/desktop
+cd apps/desktop
+npx tauri build          # → target/release/bundle/nsis/*-setup.exe
+cd ../..
+powershell -ExecutionPolicy Bypass -File scripts/package-portable.ps1   # → target/release/bundle/portable/
+```
+
+- 개발 실행: `cd apps/desktop && npx tauri dev` (`DP_DATA_DIR`로 임시 데이터 폴더를 지정하세요)
 - 코어 테스트: `cargo test -p dp-core`
+- "GitHub로 연결"(기기 코드 로그인)은 GitHub App 클라이언트 ID가 있는 빌드에서만 보여요(`.env`의 `DP_GITHUB_CLIENT_ID`, 커밋하지 않음). 없으면 토큰으로 연결해요.
+- 기술: Rust · Tauri 2 · Svelte 5 + TypeScript
+- 릴리스: `v*` 태그를 올리면 GitHub Actions(`.github/workflows/release.yml`)가 설치 파일과 포터블 zip을 만들어 초안 릴리스에 올려요.
 
 ## Code signing policy
 
-Windows 릴리스는 [SignPath Foundation](https://signpath.org)의 무료 오픈소스 서명으로 서명한다(신청 중). 서명 범위·승인자·개인정보 처리: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+Windows 릴리스는 [SignPath Foundation](https://signpath.org)의 무료 오픈소스 서명으로 서명해요(신청 중). 서명 범위·승인자·개인정보 처리: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
 
 ## 라이선스
 
-[GNU GPL v3.0 only](LICENSE)에 **7조 추가 조항**([NOTICE](NOTICE))을 더해 배포한다.
+[GNU GPL v3.0 only](LICENSE)에 **7조 추가 조항**([NOTICE](NOTICE))을 더해 배포해요.
 
-- 이 코드를 고치거나 바탕으로 만든 프로그램을 배포하면 그 프로그램도 GPL-3.0으로 소스를 공개해야 한다.
-- **"Powered by Dot. Publisher & Dot. Core"** 문구를 프로그램의 정보 화면과 README에 그대로 남겨야 한다 (7조 b).
-- 수정판은 다른 이름을 쓰고 Dot Publisher의 수정판임을 밝혀야 하며, 공식 Doteuu 배포처럼 보이게 하면 안 된다 (7조 c).
-- "dot.", "Dot Publisher", "Dot. Core", "Doteuu" 이름과 로고의 사용권은 주지 않는다 (7조 e).
-- 공식 빌드의 GitHub App 클라이언트 ID는 소스에 없다(`.env`의 `DP_GITHUB_CLIENT_ID`).
+- 이 코드를 고치거나 바탕으로 만든 프로그램을 배포하면 그 프로그램도 GPL-3.0으로 소스를 공개해야 해요.
+- **"Powered by Dot. Publisher & Dot. Core"** 문구를 프로그램의 정보 화면과 README에 그대로 남겨야 해요 (7조 b).
+- 수정판은 다른 이름을 쓰고 Dot Publisher의 수정판임을 밝혀야 하며, 공식 Doteuu 배포처럼 보이게 하면 안 돼요 (7조 c).
+- "dot.", "Dot Publisher", "Dot. Core", "Doteuu" 이름과 로고의 사용권은 주지 않아요 (7조 e).
+- 공식 빌드의 GitHub App 클라이언트 ID는 소스에 없어요(`.env`의 `DP_GITHUB_CLIENT_ID`).
 
 Powered by Dot. Publisher & Dot. Core
 

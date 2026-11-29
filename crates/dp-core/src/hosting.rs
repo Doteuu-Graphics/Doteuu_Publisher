@@ -120,11 +120,139 @@ pub struct Uploaded {
 /// After a local publish: release assets first (manifests point at them), then one commit with
 /// `distribution.json` and the new manifests. A failure before the commit leaves players on the
 /// previous release.
+/// Folder in the repository where projects are kept for restoring (public, like everything there)
+pub const BACKUP_DIR: &str = ".publisher";
+
+/// The project file and its translations, kept in the repository so a reinstalled Publisher can
+/// bring the project back (`import`). No secrets live in either. `files/` is not included.
+pub fn backup_files(project: &crate::project::Project, project_dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let base = format!("{BACKUP_DIR}/projects/{}", project.id);
+    let mut bytes = serde_json::to_vec_pretty(project).expect("project serializes");
+    bytes.push(b'\n');
+    let mut out = vec![
+        (
+            format!("{BACKUP_DIR}/repo.json"),
+            br#"{ "format": "dot.publisher-repo", "version": 1 }
+"#
+            .to_vec(),
+        ),
+        (format!("{base}/{}", crate::store::PROJECT_FILE), bytes),
+    ];
+    let tdir = project_dir.join(crate::l10n::TRANSLATIONS_DIR);
+    for item in std::fs::read_dir(&tdir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(item.path()).into_iter().flatten().flatten() {
+            let (i, n) = (
+                item.file_name().to_string_lossy().into_owned(),
+                f.file_name().to_string_lossy().into_owned(),
+            );
+            let rel = format!("{base}/translations/{i}/{n}");
+            if crate::check::check_path(&rel).is_ok()
+                && n.ends_with(".json")
+                && let Ok(b) = std::fs::read(f.path())
+            {
+                out.push((rel, b));
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteProject {
+    pub id: String,
+    pub name: String,
+    pub minecraft: String,
+}
+
+/// Projects kept in a repository by an earlier publish
+pub fn remote_projects(gh: &GitHub, owner: &str, repo: &str, branch: &str) -> Result<Vec<RemoteProject>> {
+    let mut out = Vec::new();
+    for (id, dir) in gh
+        .list_dir(owner, repo, branch, &format!("{BACKUP_DIR}/projects"))?
+        .unwrap_or_default()
+    {
+        if !dir || crate::project::check_id(&id, "project").is_err() {
+            continue;
+        }
+        let path = format!("{BACKUP_DIR}/projects/{id}/{}", crate::store::PROJECT_FILE);
+        if let Some(bytes) = gh.file(owner, repo, branch, &path)?
+            && let Ok(p) = serde_json::from_slice::<crate::project::Project>(&bytes)
+        {
+            out.push(RemoteProject {
+                id,
+                name: p.name,
+                minecraft: p.minecraft,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Brings a project back from the repository into this PC's Publisher
+pub fn import(
+    gh: &GitHub,
+    store: &crate::store::Store,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    id: &str,
+) -> Result<crate::project::Project> {
+    crate::project::check_id(id, "project")?;
+    let base = format!("{BACKUP_DIR}/projects/{id}");
+    let bytes = gh
+        .file(owner, repo, branch, &format!("{base}/{}", crate::store::PROJECT_FILE))?
+        .ok_or_else(|| invalid(format!("{owner}/{repo}에 {id} 프로젝트가 없어요")))?;
+    let mut project: crate::project::Project =
+        serde_json::from_slice(&bytes).map_err(|e| invalid(format!("저장소의 프로젝트 파일을 읽지 못했어요 ({e})")))?;
+    if project.id != id {
+        return Err(invalid("저장소의 프로젝트 파일 id가 폴더 이름과 달라요"));
+    }
+    // keep publishing to the repository it came from
+    let release = match &project.storage {
+        Some(Storage::GitHub { release, .. }) => release.clone(),
+        None => default_release(),
+    };
+    project.storage = Some(Storage::GitHub {
+        owner: owner.into(),
+        repo: repo.into(),
+        branch: branch.into(),
+        release,
+    });
+    store.create(&project)?;
+    let dir = store.project_dir(id)?;
+    for (item, is_dir) in gh
+        .list_dir(owner, repo, branch, &format!("{base}/translations"))?
+        .unwrap_or_default()
+    {
+        if !is_dir {
+            continue;
+        }
+        for (name, _) in gh
+            .list_dir(owner, repo, branch, &format!("{base}/translations/{item}"))?
+            .unwrap_or_default()
+        {
+            let local = dir.join(crate::l10n::TRANSLATIONS_DIR).join(&item).join(&name);
+            if crate::check::check_path(&format!("{item}/{name}")).is_err() || !name.ends_with(".json") {
+                continue;
+            }
+            if let Some(b) = gh.file(owner, repo, branch, &format!("{base}/translations/{item}/{name}"))? {
+                if let Some(parent) = local.parent() {
+                    std::fs::create_dir_all(parent).map_err(io("create folder", parent))?;
+                }
+                std::fs::write(&local, b).map_err(io("write", &local))?;
+            }
+        }
+    }
+    Ok(project)
+}
+
 pub fn upload(
     gh: &GitHub,
     storage: &Storage,
     publish_dir: &Path,
     published: &Published,
+    backup: &[(String, Vec<u8>)],
     progress: &dyn Fn(&str),
 ) -> Result<Uploaded> {
     storage.validate()?;
@@ -188,6 +316,7 @@ pub fn upload(
     }
     // Pages serves files as they are (no Jekyll build)
     files.push((".nojekyll".into(), Vec::new()));
+    files.extend(backup.iter().cloned());
     let commit = gh.commit_files(
         owner,
         repo,
@@ -228,6 +357,8 @@ pub(crate) mod tests {
         pub trees: HashMap<String, Vec<(String, String)>>,
         pub pages: bool,
         pub release: bool,
+        /// `o/r` exists (tests that create it start with false)
+        pub created: bool,
     }
 
     pub fn serve(state: Arc<Mutex<Fake>>, token: &'static str) -> String {
@@ -264,6 +395,29 @@ pub(crate) mod tests {
         let path = url.split('?').next().unwrap();
         match (method, path) {
             ("GET", "/user") => (200, json!({ "login": "example-admin" })),
+            ("GET", "/user/repos") => {
+                let mut list = vec![
+                    json!({ "owner": { "login": "o" }, "name": "other", "full_name": "o/other", "description": "notes", "private": false, "permissions": { "push": true }, "default_branch": "main" }),
+                ];
+                if s.created {
+                    list.push(json!({ "owner": { "login": "o" }, "name": "r", "full_name": "o/r", "description": "Dot Publisher distribution — x", "private": false, "permissions": { "push": true }, "default_branch": "main", "has_pages": s.pages }));
+                }
+                list.push(json!({ "owner": { "login": "o" }, "name": "readonly", "full_name": "o/readonly", "permissions": { "push": false } }));
+                (200, json!(list))
+            }
+            ("POST", "/user/repos") => {
+                if v["name"] != "r" || s.created {
+                    return (422, json!({ "message": "name already exists" }));
+                }
+                s.created = true;
+                s.files.insert("README.md".into(), b"# r".to_vec());
+                s.commits += 1;
+                s.head = Some(format!("c{}", s.commits));
+                (
+                    201,
+                    json!({ "full_name": "o/r", "default_branch": "main", "html_url": "https://github.com/o/r" }),
+                )
+            }
             ("GET", "/repos/o/r") => (
                 200,
                 json!({ "full_name": "o/r", "default_branch": "main", "private": false, "permissions": { "push": true }, "html_url": "https://github.com/o/r" }),
@@ -280,9 +434,35 @@ pub(crate) mod tests {
                 (201, json!({}))
             }
             ("GET", p) if p.starts_with("/repos/o/r/contents/") => {
-                match s.files.get(&p["/repos/o/r/contents/".len()..]) {
-                    Some(f) => (200, json!({ "content": b64.encode(f) })),
-                    None => (404, json!({ "message": "Not Found" })),
+                let path = &p["/repos/o/r/contents/".len()..];
+                if let Some(f) = s.files.get(path) {
+                    return (200, json!({ "content": b64.encode(f) }));
+                }
+                // a folder: its direct children
+                let prefix = format!("{path}/");
+                let mut names: Vec<(String, bool)> = s
+                    .files
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(&prefix))
+                    .map(|rest| match rest.split_once('/') {
+                        Some((d, _)) => (d.to_owned(), true),
+                        None => (rest.to_owned(), false),
+                    })
+                    .collect();
+                names.sort();
+                names.dedup();
+                if names.is_empty() {
+                    (404, json!({ "message": "Not Found" }))
+                } else {
+                    (
+                        200,
+                        json!(
+                            names
+                                .iter()
+                                .map(|(n, d)| json!({ "name": n, "type": if *d { "dir" } else { "file" } }))
+                                .collect::<Vec<_>>()
+                        ),
+                    )
                 }
             }
             ("GET", p) if p.starts_with("/repos/o/r/git/commits/") => (200, json!({ "tree": { "sha": "t0" } })),

@@ -4,6 +4,8 @@
   import { onMount } from 'svelte';
   import { call } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import { github } from '../lib/github.svelte';
+  import RepoList from './RepoList.svelte';
 
   interface Status {
     connected: boolean;
@@ -17,6 +19,7 @@
 
   async function load() {
     status = (await app.run(() => call<Status>('github.status'))) ?? null;
+    await app.run(() => github.status());
   }
   onMount(load);
 
@@ -105,11 +108,18 @@
       </div>
       <ul class="muted small">
         <li>GitHub → Settings → Developer settings → Fine-grained tokens에서 만들어요.</li>
-        <li>Repository access: 배포 저장소 하나만. Permissions: <strong>Contents 읽기·쓰기</strong>(필수), <strong>Pages 읽기·쓰기</strong>(Pages를 자동으로 켜려면).</li>
+        <li>
+          <strong>퍼블리셔가 저장소를 만들게 하려면</strong>: Repository access <strong>All repositories</strong>, Permissions <strong>Administration·Contents·Pages
+          읽기·쓰기</strong>.
+        </li>
+        <li>
+          <strong>권한을 좁게 두려면</strong>: GitHub에서 공개 저장소를 직접 만들고, Repository access는 그 저장소 하나, Permissions는 <strong>Contents·Pages 읽기·쓰기</strong>.
+        </li>
         <li>토큰은 이 PC의 Windows 자격 증명 관리자에만 저장돼요. 프로젝트 파일이나 배포 폴더에는 들어가지 않아요.</li>
       </ul>
     {/if}
   </section>
+  {#if status?.connected}<RepoList />{/if}
 </div>
 
 <style>

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { call, hostKind, type Project, type Storage } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import { github } from '../lib/github.svelte';
+  import { onMount } from 'svelte';
 
   const p = $derived(app.current!);
 
@@ -36,6 +38,28 @@
         tone: 'ok',
         text: `${r.repo.fullName} — 올릴 수 있어요. ${r.pages ? `Pages: ${r.pages}` : 'Pages는 처음 게시할 때 켜요(권한이 없으면 저장소 설정에서 직접 켜세요).'}`,
       };
+  }
+
+  onMount(async () => {
+    await app.run(() => github.status());
+    if (github.connected && !github.repos) await app.run(() => github.loadRepos());
+  });
+
+  function pickRepo(fullName: string) {
+    const r = github.repos?.find((x) => x.fullName === fullName);
+    if (!r) return;
+    draft = { ...draft, owner: r.owner, repo: r.name, branch: r.defaultBranch };
+    saveStorage(true);
+  }
+
+  let createName = $state('');
+  async function createAndUse() {
+    const name = (createName || `${p.id}-dist`).trim();
+    const r = await app.run(() => github.create(name));
+    if (!r) return;
+    draft = { ...draft, owner: r.owner, repo: r.name, branch: 'main' };
+    saveStorage(true);
+    checkMsg = { tone: 'ok', text: `${r.owner}/${r.name}를 만들어 연결했어요.${r.pages ? ` Pages: ${r.pages}` : ''}` };
   }
 
   function saveStorage(on: boolean) {
@@ -111,6 +135,23 @@
     게시할 때 배포 폴더를 GitHub 공개 저장소에 올려요. <span class="mono">distribution.json</span>과 명세는 저장소(GitHub Pages)에, 직접 만든 파일·언어 팩은
     릴리스에 올라가요. 비워 두면 배포 폴더만 만들고, 웹 폴더에 직접 올리면 돼요.
   </p>
+  {#if github.connected && github.repos}
+    <div class="row">
+      <select class="grow" value={p.storage ? `${p.storage.owner}/${p.storage.repo}` : ''} onchange={(e) => pickRepo(e.currentTarget.value)}>
+        <option value="" disabled>내 저장소에서 고르기</option>
+        {#each github.repos as r (r.fullName)}
+          <option value={r.fullName}>{r.fullName}{r.dot ? ' · 도트 퍼블리셔' : ''}{r.private ? ' · 비공개' : ''}</option>
+        {/each}
+      </select>
+    </div>
+    <div class="row">
+      <input class="mono grow" bind:value={createName} placeholder={`새 저장소 이름 (비우면 ${p.id}-dist)`} />
+      <button onclick={createAndUse} disabled={app.busy}>새로 만들어 쓰기</button>
+    </div>
+    <p class="muted small">직접 적으려면 아래 칸을 쓰세요.</p>
+  {:else if !github.connected}
+    <p class="muted small">오른쪽 위 계정에서 GitHub를 연결하면 저장소를 고르거나 새로 만들 수 있어요.</p>
+  {/if}
   <div class="grid">
     <label class="field"><span>소유자 (계정 또는 조직)</span><input class="mono" bind:value={draft.owner} placeholder="example-org" /></label>
     <label class="field"><span>저장소</span><input class="mono" bind:value={draft.repo} placeholder="dot-dist" /></label>

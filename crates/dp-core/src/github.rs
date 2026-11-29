@@ -55,6 +55,25 @@ pub struct RepoInfo {
     pub html_url: String,
 }
 
+/// A repository in the signed-in account's list
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSummary {
+    pub owner: String,
+    pub name: String,
+    pub full_name: String,
+    pub description: String,
+    pub private: bool,
+    pub can_push: bool,
+    pub default_branch: String,
+    pub has_pages: bool,
+    /// Made by Dot Publisher (description marker)
+    pub dot: bool,
+}
+
+/// Description Dot Publisher gives the repositories it creates (how it recognises them later)
+pub const REPO_MARKER: &str = "Dot Publisher distribution";
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
@@ -219,6 +238,104 @@ impl GitHub {
             can_push: v["permissions"]["push"].as_bool().unwrap_or(false),
             html_url: v["html_url"].as_str().unwrap_or_default().to_owned(),
         })
+    }
+
+    /// Repositories the account can write to, most recently updated first (up to 300)
+    pub fn repos(&self) -> Result<Vec<RepoSummary>> {
+        let mut out = Vec::new();
+        for page in 1..=3 {
+            let (s, v) = self.json(
+                "GET",
+                &self.api(&format!("/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page={page}")),
+                None,
+            )?;
+            if s != 200 {
+                return Err(self.fail("저장소 목록", s, &v));
+            }
+            let list = v.as_array().cloned().unwrap_or_default();
+            for r in &list {
+                let can_push = r["permissions"]["push"].as_bool().unwrap_or(false);
+                if !can_push {
+                    continue;
+                }
+                let description = r["description"].as_str().unwrap_or_default().to_owned();
+                out.push(RepoSummary {
+                    owner: r["owner"]["login"].as_str().unwrap_or_default().to_owned(),
+                    name: r["name"].as_str().unwrap_or_default().to_owned(),
+                    full_name: r["full_name"].as_str().unwrap_or_default().to_owned(),
+                    dot: description.contains(REPO_MARKER),
+                    description,
+                    private: r["private"].as_bool().unwrap_or(false),
+                    can_push,
+                    default_branch: r["default_branch"].as_str().unwrap_or("main").to_owned(),
+                    has_pages: r["has_pages"].as_bool().unwrap_or(false),
+                });
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        // Dot Publisher's own first
+        out.sort_by_key(|r| !r.dot);
+        Ok(out)
+    }
+
+    /// A new public repository for publishing (with a first commit, so Pages can start)
+    pub fn create_repo(&self, name: &str) -> Result<RepoInfo> {
+        check_name(name, "repository")?;
+        let body = json!({
+            "name": name,
+            "description": format!("{REPO_MARKER} — server list and files for Dot Launcher and Dot Server Engine"),
+            "private": false,
+            "auto_init": true,
+            "has_issues": false,
+            "has_wiki": false,
+            "has_projects": false,
+        });
+        let (s, v) = self.json("POST", &self.api("/user/repos"), Some(body))?;
+        match s {
+            201 => {}
+            422 => {
+                return Err(invalid(format!(
+                    "{name}: 이미 같은 이름의 저장소가 있어요. 목록에서 고르거나 다른 이름을 쓰세요."
+                )));
+            }
+            403 | 404 => {
+                return Err(invalid(
+                    "저장소를 만들 권한이 없어요. 토큰의 저장소 범위를 '모든 저장소'로, Administration을 읽기·쓰기로 하거나, GitHub에서 직접 만든 뒤 목록에서 고르세요.",
+                ));
+            }
+            _ => return Err(self.fail("저장소 만들기", s, &v)),
+        }
+        Ok(RepoInfo {
+            full_name: v["full_name"].as_str().unwrap_or_default().to_owned(),
+            default_branch: v["default_branch"].as_str().unwrap_or("main").to_owned(),
+            private: false,
+            can_push: true,
+            html_url: v["html_url"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// Names in a folder of the branch (`None` when the folder is missing)
+    pub fn list_dir(&self, owner: &str, repo: &str, branch: &str, path: &str) -> Result<Option<Vec<(String, bool)>>> {
+        check_ref_name(branch)?;
+        crate::check::check_path(path).map_err(invalid)?;
+        let (s, v) = self.json(
+            "GET",
+            &self.api(&format!("/repos/{owner}/{repo}/contents/{path}?ref={branch}")),
+            None,
+        )?;
+        match s {
+            200 => Ok(Some(
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| Some((e["name"].as_str()?.to_owned(), e["type"] == "dir")))
+                    .collect(),
+            )),
+            404 => Ok(None),
+            _ => Err(self.fail("폴더 읽기", s, &v)),
+        }
     }
 
     fn head(&self, owner: &str, repo: &str, branch: &str) -> Result<Option<String>> {

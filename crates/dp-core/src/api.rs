@@ -89,8 +89,15 @@ pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Val
                 Ok(r) => {
                     let uploaded = match (&gh, &project.storage) {
                         (Some(gh), Some(storage)) => Some(
-                            crate::hosting::upload(gh, storage, &export::publish_dir(&project, &dir), &r, &|_| {})
-                                .map_err(|e| error_json(&e))?,
+                            crate::hosting::upload(
+                                gh,
+                                storage,
+                                &export::publish_dir(&project, &dir),
+                                &r,
+                                &crate::hosting::backup_files(&project, &dir),
+                                &|_| {},
+                            )
+                            .map_err(|e| error_json(&e))?,
                         ),
                         _ => None,
                     };
@@ -172,6 +179,60 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 }
                 other => Ok(to(&other)),
             }
+        }
+        "github.repos" => Ok(to(&ctx.github_client()?.repos()?)),
+        "github.createRepo" => {
+            #[derive(Deserialize)]
+            struct Q {
+                name: String,
+            }
+            let q: Q = params(p)?;
+            let gh = ctx.github_client()?;
+            let info = gh.create_repo(q.name.trim())?;
+            let (owner, name) = info
+                .full_name
+                .split_once('/')
+                .map(|(o, n)| (o.to_owned(), n.to_owned()))
+                .unwrap_or_default();
+            // Pages from the root of the default branch (the first commit already exists)
+            let pages = gh.enable_pages(&owner, &name, &info.default_branch).ok().flatten();
+            Ok(json!({ "repo": info, "owner": owner, "name": name, "pages": pages }))
+        }
+        "github.remoteProjects" => {
+            #[derive(Deserialize)]
+            struct Q {
+                owner: String,
+                repo: String,
+                #[serde(default)]
+                branch: Option<String>,
+            }
+            let q: Q = params(p)?;
+            let gh = ctx.github_client()?;
+            let branch = match q.branch {
+                Some(b) => b,
+                None => gh.repo(&q.owner, &q.repo)?.default_branch,
+            };
+            let list = crate::hosting::remote_projects(&gh, &q.owner, &q.repo, &branch)?;
+            let local: Vec<String> = store.list().into_iter().map(|s| s.id).collect();
+            let list: Vec<Value> = list
+                .into_iter()
+                .map(|r| json!({ "id": r.id, "name": r.name, "minecraft": r.minecraft, "here": local.contains(&r.id) }))
+                .collect();
+            Ok(json!({ "branch": branch, "projects": list }))
+        }
+        "github.importProject" => {
+            #[derive(Deserialize)]
+            struct Q {
+                owner: String,
+                repo: String,
+                branch: String,
+                id: String,
+            }
+            let q: Q = params(p)?;
+            let gh = ctx.github_client()?;
+            Ok(to(&crate::hosting::import(
+                &gh, store, &q.owner, &q.repo, &q.branch, &q.id,
+            )?))
         }
         "github.checkRepo" => {
             #[derive(Deserialize)]
@@ -690,5 +751,89 @@ mod tests {
         drop(f);
         call(&ctx, "github.disconnect", json!({})).unwrap();
         assert!(call(&ctx, "publish.run", json!({ "projectId": "dot" })).is_err());
+    }
+
+    #[test]
+    fn creates_a_repository_and_restores_projects_after_a_reinstall() {
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake::default()));
+        let base = crate::hosting::tests::serve(fake.clone(), "tok-1");
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::new(Store::at(tmp.path().join("pc1")));
+        ctx.secrets = Box::new(crate::secrets::MemorySecrets::default());
+        ctx.github = Endpoints {
+            api: base.clone(),
+            uploads: base.clone(),
+            web: base.clone(),
+        };
+        call(&ctx, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        // only writable repositories; none of ours yet
+        let repos = call(&ctx, "github.repos", json!({})).unwrap();
+        assert_eq!(repos.as_array().unwrap().len(), 1);
+        assert_eq!(repos[0]["dot"], false);
+        let made = call(&ctx, "github.createRepo", json!({ "name": "r" })).unwrap();
+        assert_eq!(made["owner"], "o");
+        assert_eq!(made["pages"], "https://o.github.io/r/");
+        assert!(call(&ctx, "github.createRepo", json!({ "name": "r" })).is_err());
+        let repos = call(&ctx, "github.repos", json!({})).unwrap();
+        assert_eq!(repos[0]["fullName"], "o/r");
+        assert_eq!(repos[0]["dot"], true);
+
+        let new = json!({
+            "id": "dot", "name": "Dot", "minecraft": "26.3", "address": { "host": "play.example.com" },
+            "layout": { "kind": "single", "software": { "name": "paper", "version": "26.3" } }
+        });
+        call(&ctx, "projects.create", new).unwrap();
+        let mut project = call(&ctx, "projects.get", json!({ "projectId": "dot" })).unwrap();
+        project["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&ctx, "projects.save", json!({ "project": project })).unwrap();
+        let dir = ctx.store.project_dir("dot").unwrap();
+        std::fs::create_dir_all(dir.join("translations/modrinth_x")).unwrap();
+        std::fs::write(dir.join("translations/modrinth_x/client.json"), "{\"units\":[]}").unwrap();
+        assert_eq!(
+            call(&ctx, "publish.run", json!({ "projectId": "dot" })).unwrap()["ok"],
+            true
+        );
+        assert!(
+            fake.lock()
+                .unwrap()
+                .files
+                .contains_key(".publisher/projects/dot/dot-project.json")
+        );
+
+        // another install: nothing local, the repository still has the project
+        let mut ctx2 = Ctx::new(Store::at(tmp.path().join("pc2")));
+        ctx2.secrets = Box::new(crate::secrets::MemorySecrets::default());
+        ctx2.github = ctx.github.clone();
+        call(&ctx2, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        let found = call(&ctx2, "github.remoteProjects", json!({ "owner": "o", "repo": "r" })).unwrap();
+        assert_eq!(found["projects"][0]["id"], "dot");
+        assert_eq!(found["projects"][0]["here"], false);
+        let back = call(
+            &ctx2,
+            "github.importProject",
+            json!({ "owner": "o", "repo": "r", "branch": "main", "id": "dot" }),
+        )
+        .unwrap();
+        assert_eq!(back["storage"]["repo"], "r");
+        assert!(
+            ctx2.store
+                .project_dir("dot")
+                .unwrap()
+                .join("translations/modrinth_x/client.json")
+                .is_file()
+        );
+        assert!(
+            call(
+                &ctx2,
+                "github.importProject",
+                json!({ "owner": "o", "repo": "r", "branch": "main", "id": "dot" })
+            )
+            .is_err()
+        );
+        assert_eq!(
+            call(&ctx2, "publish.run", json!({ "projectId": "dot" })).unwrap()["ok"],
+            true
+        );
     }
 }

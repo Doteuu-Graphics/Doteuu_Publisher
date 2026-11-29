@@ -86,6 +86,7 @@
 <div class="wrap">
   <h1>새 서버 만들기</h1>
   <p class="muted">런처 서버 목록에 보일 서버 하나를 만들어요. 네트워크는 Velocity 프록시와 Paper 서버 여러 개로 이루어져요.</p>
+  <p class="muted small">다른 PC에서 만들었거나 퍼블리셔를 다시 설치했다면, 오른쪽 위 <strong>계정 → 배포 저장소 → 프로젝트 보기 → 가져오기</strong>로 이어서 쓸 수 있어요.</p>
 
   <div class="card grid">
     <label class="field"><span>이름</span><input bind:value={name} placeholder="도트 네트워크" /></label>

@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::classify::{self, loaders_for};
 use crate::error::{Error, Result, invalid};
-use crate::export::{self, PublishError};
+use crate::dist::Dist;
+use crate::export::{self, DistPublishError};
 use crate::github::{Endpoints, GitHub};
 use crate::modrinth::{self, Kind};
 use crate::project::{CLIENT, Item, ItemSource, NewProject, Placement, Project, SyncPolicy};
@@ -70,42 +71,88 @@ struct ById {
     project_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ByDist {
+    dist_id: String,
+}
+
+/// Publishes a project (all its servers) and uploads it when it has a repository
+fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
+    let dist = ctx.store.load_dist(dist_id)?;
+    let out = ctx.store.dist_publish_dir(&dist)?;
+    let gh = match &dist.storage {
+        Some(_) => Some(ctx.github_client()?),
+        None => None,
+    };
+    // keep what the repository has: start from the hosted distribution.json
+    if let (Some(gh), Some(storage)) = (&gh, &dist.storage) {
+        crate::hosting::pull(gh, storage, &out)?;
+    }
+    match export::publish_dist(&ctx.store, &dist) {
+        Ok(r) => {
+            let uploaded = match (&gh, &dist.storage) {
+                (Some(gh), Some(storage)) => Some(crate::hosting::upload(
+                    gh,
+                    storage,
+                    &out,
+                    &r.files(),
+                    &r.updated_at,
+                    &crate::hosting::backup_files(&ctx.store, &dist)?,
+                    &|_| {},
+                )?),
+                _ => None,
+            };
+            Ok(json!({ "ok": true, "published": r, "uploaded": uploaded }))
+        }
+        Err(DistPublishError::Problems(list)) => Ok(json!({ "ok": false, "problems": list })),
+        Err(DistPublishError::Failed(e)) => Err(e),
+    }
+}
+
+/// After a notice changed: write the project's notices and commit them to its repository right
+/// away. A failure here does not undo the saved notice; it is reported next to it.
+fn sync_notices(ctx: &Ctx, server_id: &str) -> Value {
+    let Some(dist) = ctx.store.dist_of(server_id) else {
+        return json!({ "published": "none" });
+    };
+    let run = || -> Result<Value> {
+        let out = ctx.store.dist_publish_dir(&dist)?;
+        let gh = match &dist.storage {
+            Some(storage) => {
+                let gh = ctx.github_client()?;
+                crate::hosting::pull(&gh, storage, &out)?;
+                Some((gh, storage))
+            }
+            None => None,
+        };
+        let (mut names, changed) = export::publish_notices(&ctx.store, &dist)?;
+        if changed {
+            names.push("distribution.json".into());
+        }
+        match gh {
+            None => Ok(json!({ "published": "local", "dir": out.display().to_string() })),
+            Some((gh, storage)) => {
+                let commit = crate::hosting::upload_notices(
+                    &gh,
+                    storage,
+                    &out,
+                    &names,
+                    &crate::hosting::notices_backup(&ctx.store, &dist)?,
+                )?;
+                Ok(json!({ "published": "github", "commit": commit }))
+            }
+        }
+    };
+    run().unwrap_or_else(|e| json!({ "published": "failed", "error": e.to_string() }))
+}
+
 pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Value> {
     match method {
         // publish returns its problems as data, not as an error
         "publish.run" => {
-            let q: ById = params(p).map_err(|e| error_json(&e))?;
-            let project = ctx.store.load(&q.project_id).map_err(|e| error_json(&e))?;
-            let dir = ctx.store.project_dir(&project.id).map_err(|e| error_json(&e))?;
-            let gh = match &project.storage {
-                Some(_) => Some(ctx.github_client().map_err(|e| error_json(&e))?),
-                None => None,
-            };
-            // keep servers other PCs published: start from the hosted distribution.json
-            if let (Some(gh), Some(storage)) = (&gh, &project.storage) {
-                crate::hosting::pull(gh, storage, &export::publish_dir(&project, &dir)).map_err(|e| error_json(&e))?;
-            }
-            match export::publish(&project, &dir) {
-                Ok(r) => {
-                    let uploaded = match (&gh, &project.storage) {
-                        (Some(gh), Some(storage)) => Some(
-                            crate::hosting::upload(
-                                gh,
-                                storage,
-                                &export::publish_dir(&project, &dir),
-                                &r,
-                                &crate::hosting::backup_files(&project, &dir),
-                                &|_| {},
-                            )
-                            .map_err(|e| error_json(&e))?,
-                        ),
-                        _ => None,
-                    };
-                    Ok(json!({ "ok": true, "published": r, "uploaded": uploaded }))
-                }
-                Err(PublishError::Problems(list)) => Ok(json!({ "ok": false, "problems": list })),
-                Err(PublishError::Failed(e)) => Err(error_json(&e)),
-            }
+            let q: ByDist = params(p).map_err(|e| error_json(&e))?;
+            publish_run(ctx, &q.dist_id).map_err(|e| error_json(&e))
         }
         _ => dispatch(ctx, method, p).map_err(|e| error_json(&e)),
     }
@@ -115,7 +162,68 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     let store = &ctx.store;
     match method {
         "app.info" => {
-            Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "dataDir": store.root().display().to_string() }))
+            let migrated = store.migrate()?;
+            Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "dataDir": store.root().display().to_string(), "migrated": migrated }))
+        }
+        "dists.list" => {
+            store.migrate()?;
+            Ok(to(&store.list_dists()))
+        }
+        "dists.get" => {
+            let q: ByDist = params(p)?;
+            Ok(to(&store.load_dist(&q.dist_id)?))
+        }
+        "dists.create" => {
+            #[derive(Deserialize)]
+            struct Q {
+                id: String,
+                name: String,
+            }
+            let q: Q = params(p)?;
+            let dist = Dist::new(&q.id, &q.name)?;
+            store.create_dist(&dist)?;
+            Ok(to(&dist))
+        }
+        "dists.save" => {
+            #[derive(Deserialize)]
+            struct Q {
+                dist: Dist,
+            }
+            let q: Q = params(p)?;
+            let old = store.load_dist(&q.dist.id)?; // must exist: ids are not renamed by saving
+            // servers move between projects only by creating them inside one
+            if let Some(s) = q.dist.servers.iter().find(|s| !old.servers.contains(s)) {
+                return Err(invalid(format!("server {s} is not in this project")));
+            }
+            store.save_dist(&q.dist)?;
+            Ok(to(&q.dist))
+        }
+        "notices.list" => {
+            let q: ById = params(p)?;
+            Ok(to(&crate::notices::load(&store.project_dir(&q.project_id)?)?))
+        }
+        "notices.save" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                notice: crate::notices::Notice,
+            }
+            let q: Q = params(p)?;
+            store.load(&q.project_id)?;
+            let (list, saved) = crate::notices::upsert(&store.project_dir(&q.project_id)?, q.notice)?;
+            Ok(json!({ "notices": list, "saved": saved, "sync": sync_notices(ctx, &q.project_id) }))
+        }
+        "notices.remove" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                id: String,
+            }
+            let q: Q = params(p)?;
+            let list = crate::notices::remove(&store.project_dir(&q.project_id)?, &q.id)?;
+            Ok(json!({ "notices": list, "sync": sync_notices(ctx, &q.project_id) }))
         }
         "loader.latest" => {
             #[derive(Deserialize)]
@@ -213,10 +321,10 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 None => gh.repo(&q.owner, &q.repo)?.default_branch,
             };
             let list = crate::hosting::remote_projects(&gh, &q.owner, &q.repo, &branch)?;
-            let local: Vec<String> = store.list().into_iter().map(|s| s.id).collect();
+            let local: Vec<String> = store.dists().into_iter().map(|d| d.id).collect();
             let list: Vec<Value> = list
                 .into_iter()
-                .map(|r| json!({ "id": r.id, "name": r.name, "minecraft": r.minecraft, "here": local.contains(&r.id) }))
+                .map(|r| json!({ "id": r.id, "name": r.name, "servers": r.servers, "here": local.contains(&r.id) }))
                 .collect();
             Ok(json!({ "branch": branch, "projects": list }))
         }
@@ -248,9 +356,19 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
         }
         "projects.list" => Ok(to(&store.list())),
         "projects.create" => {
-            let new: NewProject = params(p)?;
-            let project = Project::create(new)?;
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                dist_id: String,
+                #[serde(flatten)]
+                new: NewProject,
+            }
+            let q: Q = params(p)?;
+            let mut dist = store.load_dist(&q.dist_id)?;
+            let project = Project::create(q.new)?;
             store.create(&project)?;
+            dist.servers.push(project.id.clone());
+            store.save_dist(&dist)?;
             Ok(to(&project))
         }
         "projects.get" => {
@@ -618,12 +736,12 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             Ok(json!(true))
         }
         "publish.check" => {
-            let q: ById = params(p)?;
-            let project = store.load(&q.project_id)?;
-            let dir = store.project_dir(&project.id)?;
-            Ok(
-                json!({ "problems": export::check(&project, &dir), "publishDir": export::publish_dir(&project, &dir).display().to_string() }),
-            )
+            let q: ByDist = params(p)?;
+            let dist = store.load_dist(&q.dist_id)?;
+            Ok(json!({
+                "problems": export::check_dist(store, &dist)?,
+                "publishDir": store.dist_publish_dir(&dist)?.display().to_string(),
+            }))
         }
         other => Err(invalid(format!("unknown method {other}"))),
     }
@@ -637,23 +755,46 @@ fn to<T: serde::Serialize>(v: &T) -> Value {
 mod tests {
     use super::*;
 
+    fn single(id: &str) -> Value {
+        json!({
+            "distId": "dot", "id": id, "name": id, "minecraft": "26.3", "address": { "host": "play.example.com" },
+            "layout": { "kind": "single", "software": { "name": "paper", "version": "26.3" } }
+        })
+    }
+
+    fn github_ctx(dir: std::path::PathBuf, base: &str) -> Ctx {
+        let mut ctx = Ctx::new(Store::at(dir));
+        ctx.secrets = Box::new(crate::secrets::MemorySecrets::default());
+        ctx.github = Endpoints {
+            api: base.into(),
+            uploads: base.into(),
+            web: base.into(),
+        };
+        ctx
+    }
+
     #[test]
-    fn creates_lists_and_saves_projects() {
+    fn a_project_holds_several_servers() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
-        let new = json!({
-            "id": "dot-network", "name": "도트 네트워크", "minecraft": "26.3",
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "도트" })).unwrap();
+        assert!(call(&ctx, "dists.create", json!({ "id": "dot", "name": "again" })).is_err());
+        let net = json!({
+            "distId": "dot", "id": "dot-network", "name": "도트 네트워크", "minecraft": "26.3",
             "loader": { "type": "fabric", "version": "0.20.1" },
             "address": { "host": "play.example.com" },
             "layout": { "kind": "network", "proxyVersion": "3.4.0", "backends": [
                 { "id": "lobby", "name": "로비", "software": { "name": "paper", "version": "26.3" } }
             ] }
         });
-        let created = call(&ctx, "projects.create", new.clone()).unwrap();
+        let created = call(&ctx, "projects.create", net.clone()).unwrap();
         assert_eq!(created["targets"].as_array().unwrap().len(), 2);
-        assert!(call(&ctx, "projects.create", new).is_err());
-        let list = call(&ctx, "projects.list", json!({})).unwrap();
-        assert_eq!(list[0]["servers"], 2);
+        assert!(call(&ctx, "projects.create", net).is_err());
+        call(&ctx, "projects.create", single("survival")).unwrap();
+        let list = call(&ctx, "dists.list", json!({})).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["servers"].as_array().unwrap().len(), 2);
+
         let mut project = created.clone();
         project["name"] = json!("새 이름");
         call(&ctx, "projects.save", json!({ "project": project })).unwrap();
@@ -661,11 +802,61 @@ mod tests {
             call(&ctx, "projects.get", json!({ "projectId": "dot-network" })).unwrap()["name"],
             "새 이름"
         );
-        let err = call(&ctx, "projects.get", json!({ "projectId": "../x" })).unwrap_err();
-        assert_eq!(err["kind"], "invalid");
-        // empty project publishes: client manifest with no files, network targets
-        let r = call(&ctx, "publish.run", json!({ "projectId": "dot-network" })).unwrap();
+        assert_eq!(
+            call(&ctx, "projects.get", json!({ "projectId": "../x" })).unwrap_err()["kind"],
+            "invalid"
+        );
+
+        // one distribution.json with both servers, in project order
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
         assert_eq!(r["ok"], true, "{r}");
+        let dist = ctx.store.load_dist("dot").unwrap();
+        let out = ctx.store.dist_publish_dir(&dist).unwrap();
+        let doc: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
+        let ids: Vec<&str> = doc["servers"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["dot-network", "survival"]);
+        assert_eq!(doc["id"], "dot");
+
+        // reordering and leaving a server out of the project changes the launcher list
+        let mut d = call(&ctx, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["servers"] = json!(["survival"]);
+        call(&ctx, "dists.save", json!({ "dist": d.clone() })).unwrap();
+        d["servers"] = json!(["survival", "stranger"]);
+        assert!(call(&ctx, "dists.save", json!({ "dist": d })).is_err());
+        call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        let doc: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
+        assert_eq!(doc["servers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn servers_from_before_projects_become_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::at(tmp.path().to_path_buf());
+        let ctx = Ctx::new(store.clone());
+        call(&ctx, "dists.create", json!({ "id": "tmp", "name": "tmp" })).unwrap();
+        call(&ctx, "projects.create", single("old").as_object().cloned().map(|mut m| {
+            m.insert("distId".into(), json!("tmp"));
+            Value::Object(m)
+        }).unwrap()).unwrap();
+        // as an older Publisher left it: no project, storage on the server
+        std::fs::remove_dir_all(store.dist_dir("tmp").unwrap()).unwrap();
+        let mut old = store.load("old").unwrap();
+        old.storage = Some(crate::hosting::Storage::GitHub {
+            owner: "o".into(),
+            repo: "r".into(),
+            branch: "main".into(),
+            release: "dot-files".into(),
+        });
+        store.save(&old).unwrap();
+
+        let info = call(&ctx, "app.info", json!({})).unwrap();
+        assert_eq!(info["migrated"], json!(["old"]));
+        let d = store.load_dist("old").unwrap();
+        assert_eq!(d.servers, ["old"]);
+        assert!(d.storage.is_some());
+        assert!(store.dist_publish_dir(&d).unwrap().ends_with("projects/old/publish") || d.publish_dir.contains("publish"));
+        assert!(store.load("old").unwrap().storage.is_none());
+        assert_eq!(call(&ctx, "app.info", json!({})).unwrap()["migrated"], json!([]));
     }
 
     #[test]
@@ -674,20 +865,10 @@ mod tests {
         let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake::default()));
         let base = crate::hosting::tests::serve(fake.clone(), "test-token-123");
         let tmp = tempfile::tempdir().unwrap();
-        let mut ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
-        ctx.secrets = Box::new(crate::secrets::MemorySecrets::default());
-        ctx.github = Endpoints {
-            api: base.clone(),
-            uploads: base.clone(),
-            web: base.clone(),
-        };
+        let ctx = github_ctx(tmp.path().to_path_buf(), &base);
 
-        // not connected yet: publishing with storage asks to connect
-        let new = json!({
-            "id": "dot", "name": "Dot", "minecraft": "26.3", "address": { "host": "play.example.com" },
-            "layout": { "kind": "single", "software": { "name": "paper", "version": "26.3" } }
-        });
-        call(&ctx, "projects.create", new).unwrap();
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&ctx, "projects.create", single("dot")).unwrap();
         assert!(call(&ctx, "github.setToken", json!({ "token": "wrong" })).is_err());
         let r = call(&ctx, "github.setToken", json!({ "token": "test-token-123" })).unwrap();
         assert_eq!(r["login"], "example-admin");
@@ -704,11 +885,11 @@ mod tests {
             json!({ "projectId": "dot", "path": "options.txt", "sync": "initial" }),
         )
         .unwrap();
-        let mut project = call(&ctx, "projects.get", json!({ "projectId": "dot" })).unwrap();
-        project["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
-        call(&ctx, "projects.save", json!({ "project": project })).unwrap();
+        let mut d = call(&ctx, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&ctx, "dists.save", json!({ "dist": d })).unwrap();
 
-        let r = call(&ctx, "publish.run", json!({ "projectId": "dot" })).unwrap();
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
         assert_eq!(r["ok"], true, "{r}");
         let up = &r["uploaded"];
         assert_eq!(up["filesUploaded"], 1);
@@ -722,7 +903,7 @@ mod tests {
                     && f.files.contains_key("README.md")
             );
             assert!(f.pages);
-            let client_name = r["published"]["clientManifest"].as_str().unwrap();
+            let client_name = r["published"]["servers"][0]["clientManifest"].as_str().unwrap();
             let client: Value = serde_json::from_slice(&f.files[client_name]).unwrap();
             let url = client["files"][0]["sources"][0]["url"].as_str().unwrap();
             assert!(
@@ -732,7 +913,35 @@ mod tests {
             assert!(f.assets.contains_key(url.rsplit('/').next().unwrap()));
         }
 
-        // a server published from another PC stays in the hosted distribution.json
+        // a notice goes to the repository at once, and distribution.json learns its address
+        let commits = fake.lock().unwrap().commits;
+        let saved = call(
+            &ctx,
+            "notices.save",
+            json!({ "projectId": "dot", "notice": { "title": "점검 안내", "body": "# 점검\n\n오늘 밤" } }),
+        )
+        .unwrap();
+        assert_eq!(saved["sync"]["published"], "github", "{saved}");
+        let id = saved["saved"]["id"].as_str().unwrap().to_owned();
+        {
+            let f = fake.lock().unwrap();
+            assert_eq!(f.commits, commits + 1);
+            let index: Value = serde_json::from_slice(&f.files["notices/dot/notices.json"]).unwrap();
+            assert_eq!(index["items"][0]["title"], "점검 안내");
+            assert!(f.files.contains_key(&format!("notices/dot/{id}.md")));
+            let doc: Value = serde_json::from_slice(&f.files["distribution.json"]).unwrap();
+            assert_eq!(doc["servers"][0]["notices"]["url"], "notices/dot/notices.json");
+            assert!(f.files.contains_key(".publisher/projects/dot/servers/dot/notices.json"));
+        }
+        let removed = call(&ctx, "notices.remove", json!({ "projectId": "dot", "id": id })).unwrap();
+        assert_eq!(removed["notices"]["items"].as_array().unwrap().len(), 0);
+        {
+            let f = fake.lock().unwrap();
+            let doc: Value = serde_json::from_slice(&f.files["distribution.json"]).unwrap();
+            assert!(doc["servers"][0].get("notices").is_none());
+        }
+
+        // a server that is not in the project leaves the hosted distribution.json
         {
             let mut f = fake.lock().unwrap();
             let mut dist: Value = serde_json::from_slice(&f.files["distribution.json"]).unwrap();
@@ -742,15 +951,19 @@ mod tests {
             f.files
                 .insert("distribution.json".into(), serde_json::to_vec(&dist).unwrap());
         }
-        let r = call(&ctx, "publish.run", json!({ "projectId": "dot" })).unwrap();
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
         assert_eq!(r["uploaded"]["filesUploaded"], 0);
         assert_eq!(r["uploaded"]["filesKept"], 1);
         let f = fake.lock().unwrap();
         let dist: Value = serde_json::from_slice(&f.files["distribution.json"]).unwrap();
-        assert_eq!(dist["servers"].as_array().unwrap().len(), 2);
+        assert_eq!(dist["servers"].as_array().unwrap().len(), 1);
         drop(f);
         call(&ctx, "github.disconnect", json!({})).unwrap();
-        assert!(call(&ctx, "publish.run", json!({ "projectId": "dot" })).is_err());
+        assert!(call(&ctx, "publish.run", json!({ "distId": "dot" })).is_err());
+        // a saved notice stays saved even when the upload cannot run
+        let saved = call(&ctx, "notices.save", json!({ "projectId": "dot", "notice": { "title": "x" } })).unwrap();
+        assert_eq!(saved["sync"]["published"], "failed");
+        assert_eq!(saved["notices"]["items"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -759,13 +972,7 @@ mod tests {
         let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake::default()));
         let base = crate::hosting::tests::serve(fake.clone(), "tok-1");
         let tmp = tempfile::tempdir().unwrap();
-        let mut ctx = Ctx::new(Store::at(tmp.path().join("pc1")));
-        ctx.secrets = Box::new(crate::secrets::MemorySecrets::default());
-        ctx.github = Endpoints {
-            api: base.clone(),
-            uploads: base.clone(),
-            web: base.clone(),
-        };
+        let ctx = github_ctx(tmp.path().join("pc1"), &base);
         call(&ctx, "github.setToken", json!({ "token": "tok-1" })).unwrap();
         // only writable repositories; none of ours yet
         let repos = call(&ctx, "github.repos", json!({})).unwrap();
@@ -779,35 +986,32 @@ mod tests {
         assert_eq!(repos[0]["fullName"], "o/r");
         assert_eq!(repos[0]["dot"], true);
 
-        let new = json!({
-            "id": "dot", "name": "Dot", "minecraft": "26.3", "address": { "host": "play.example.com" },
-            "layout": { "kind": "single", "software": { "name": "paper", "version": "26.3" } }
-        });
-        call(&ctx, "projects.create", new).unwrap();
-        let mut project = call(&ctx, "projects.get", json!({ "projectId": "dot" })).unwrap();
-        project["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
-        call(&ctx, "projects.save", json!({ "project": project })).unwrap();
-        let dir = ctx.store.project_dir("dot").unwrap();
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&ctx, "projects.create", single("lobby")).unwrap();
+        call(&ctx, "projects.create", single("wild")).unwrap();
+        let mut d = call(&ctx, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&ctx, "dists.save", json!({ "dist": d })).unwrap();
+        let dir = ctx.store.project_dir("wild").unwrap();
         std::fs::create_dir_all(dir.join("translations/modrinth_x")).unwrap();
         std::fs::write(dir.join("translations/modrinth_x/client.json"), "{\"units\":[]}").unwrap();
-        assert_eq!(
-            call(&ctx, "publish.run", json!({ "projectId": "dot" })).unwrap()["ok"],
-            true
-        );
-        assert!(
-            fake.lock()
-                .unwrap()
-                .files
-                .contains_key(".publisher/projects/dot/dot-project.json")
-        );
+        call(&ctx, "notices.save", json!({ "projectId": "wild", "notice": { "title": "야생 초기화" } })).unwrap();
+        assert_eq!(call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+        {
+            let f = fake.lock().unwrap();
+            assert!(f.files.contains_key(".publisher/projects/dot/dot-distribution.json"));
+            assert!(f.files.contains_key(".publisher/projects/dot/servers/wild/dot-project.json"));
+            let kept: Value =
+                serde_json::from_slice(&f.files[".publisher/projects/dot/servers/wild/dot-project.json"]).unwrap();
+            assert!(kept.get("storage").is_none());
+        }
 
         // another install: nothing local, the repository still has the project
-        let mut ctx2 = Ctx::new(Store::at(tmp.path().join("pc2")));
-        ctx2.secrets = Box::new(crate::secrets::MemorySecrets::default());
-        ctx2.github = ctx.github.clone();
+        let ctx2 = github_ctx(tmp.path().join("pc2"), &base);
         call(&ctx2, "github.setToken", json!({ "token": "tok-1" })).unwrap();
         let found = call(&ctx2, "github.remoteProjects", json!({ "owner": "o", "repo": "r" })).unwrap();
         assert_eq!(found["projects"][0]["id"], "dot");
+        assert_eq!(found["projects"][0]["servers"].as_array().unwrap().len(), 2);
         assert_eq!(found["projects"][0]["here"], false);
         let back = call(
             &ctx2,
@@ -816,12 +1020,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back["storage"]["repo"], "r");
-        assert!(
-            ctx2.store
-                .project_dir("dot")
-                .unwrap()
-                .join("translations/modrinth_x/client.json")
-                .is_file()
+        assert_eq!(back["servers"], json!(["lobby", "wild"]));
+        let wild = ctx2.store.project_dir("wild").unwrap();
+        assert!(wild.join("translations/modrinth_x/client.json").is_file());
+        assert_eq!(
+            call(&ctx2, "notices.list", json!({ "projectId": "wild" })).unwrap()["items"][0]["title"],
+            "야생 초기화"
         );
         assert!(
             call(
@@ -831,9 +1035,6 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(
-            call(&ctx2, "publish.run", json!({ "projectId": "dot" })).unwrap()["ok"],
-            true
-        );
+        assert_eq!(call(&ctx2, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
     }
 }

@@ -1,19 +1,20 @@
 <script lang="ts">
+  // 프로젝트 게시: 모든 서버의 명세 + 공지 + distribution.json 하나
   import { onMount } from 'svelte';
-  import { call, targetName, type Problem, type Published, type Uploaded } from '../lib/api';
+  import { call, type DistProblem, type DistPublished, type Uploaded } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
-  const p = $derived(app.current!);
-  let problems = $state<Problem[]>([]);
+  const d = $derived(app.dist!);
+  let problems = $state<DistProblem[]>([]);
   let publishDir = $state('');
   let checked = $state(false);
-  let result = $state<Published | null>(null);
+  let result = $state<DistPublished | null>(null);
   let uploaded = $state<Uploaded | null>(null);
   let copied = $state(false);
   let publishing = $state(false);
 
   async function check() {
-    const r = await app.run(() => call<{ problems: Problem[]; publishDir: string }>('publish.check', { projectId: p.id }));
+    const r = await app.run(() => call<{ problems: DistProblem[]; publishDir: string }>('publish.check', { distId: d.id }));
     if (r) {
       problems = r.problems;
       publishDir = r.publishDir;
@@ -27,7 +28,7 @@
     uploaded = null;
     publishing = true;
     const r = await app.run(() =>
-      call<{ ok: boolean; problems?: Problem[]; published?: Published; uploaded?: Uploaded }>('publish.run', { projectId: p.id }),
+      call<{ ok: boolean; problems?: DistProblem[]; published?: DistPublished; uploaded?: Uploaded }>('publish.run', { distId: d.id }),
     );
     publishing = false;
     if (!r) return;
@@ -53,15 +54,16 @@
   const status = $derived(
     !checked ? '' : problems.length > 0 ? `고칠 것 ${problems.length}개` : result ? '게시했어요' : '게시할 수 있어요',
   );
+  const files = (s: DistPublished['servers'][number]) => s.counts.reduce((n, [, c]) => n + c, 0);
 </script>
 
 <div class="hero glass">
   <div class="text">
-    <span class="title">{p.storage ? `${p.storage.owner}/${p.storage.repo}` : '이 PC의 배포 폴더'}</span>
-    <span class="desc" title={publishDir}>채널 {p.channel.name} · 버전 {p.version}{status ? ` · ${status}` : ''}</span>
+    <span class="title">{d.storage ? `${d.storage.owner}/${d.storage.repo}` : '이 PC의 배포 폴더'}</span>
+    <span class="desc" title={publishDir}>서버 {d.servers.length}{status ? ` · ${status}` : ''}</span>
   </div>
   <button onclick={check} disabled={app.busy}>검사</button>
-  <button class="primary big" onclick={publish} disabled={app.busy || problems.length > 0}>
+  <button class="primary big" onclick={publish} disabled={app.busy || problems.length > 0 || d.servers.length === 0}>
     {publishing ? '게시하는 중…' : '게시'}
   </button>
 </div>
@@ -71,7 +73,7 @@
   <div class="rows">
     {#each problems as pr}
       <div class="note danger">
-        <strong>{targetName(p, pr.target)}</strong>{pr.item ? ` · ${pr.item}` : ''} — {pr.message}
+        <strong>{pr.serverName}</strong> · {pr.target === 'client' ? '클라이언트' : pr.target}{pr.item ? ` · ${pr.item}` : ''} — {pr.message}
       </div>
     {/each}
   </div>
@@ -90,22 +92,22 @@
   </div>
   {#if !uploaded.pages}
     <div class="note warn gap">
-      GitHub Pages가 꺼져 있어요. 저장소 Settings → Pages에서 {p.storage?.branch ?? 'main'} / (root)를 켜세요.
+      GitHub Pages가 꺼져 있어요. 저장소 Settings → Pages에서 {d.storage?.branch ?? 'main'} / (root)를 켜세요.
     </div>
   {/if}
 {/if}
 
 {#if result}
-  <div class="section-title">게시한 내용 <span class="muted">{result.updatedAt}</span></div>
-  <div class="rows">
-    {#each result.counts as [target, n]}
-      {@const file = target === 'client' ? result.clientManifest : (result.serverManifests.find(([t]) => t === target)?.[1] ?? '')}
-      <div class="item-row slim" title={file}>
-        <div class="text"><span class="title">{targetName(p, target)}</span></div>
-        <span class="muted">파일 {n}개</span>
+  <div class="section-title">게시한 서버 <span class="muted">{result.updatedAt}</span></div>
+  <div class="group">
+    {#each result.servers as s (s.id)}
+      <div class="item-row slim" title={s.clientManifest}>
+        <div class="text"><span class="title">{s.name}</span></div>
+        <span class="muted">파일 {files(s)}개</span>
       </div>
     {/each}
   </div>
+  {#if result.notices.length}<p class="muted small foot">공지 파일 {result.notices.length}개도 함께 올렸어요.</p>{/if}
 {/if}
 
 <style>
@@ -146,5 +148,8 @@
     min-height: 46px;
     padding-top: 8px;
     padding-bottom: 8px;
+  }
+  .foot {
+    margin: 8px 2px 0;
   }
 </style>

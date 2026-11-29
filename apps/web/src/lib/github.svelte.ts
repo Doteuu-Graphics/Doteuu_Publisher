@@ -17,7 +17,7 @@ export interface RepoSummary {
 export interface RemoteProject {
   id: string;
   name: string;
-  minecraft: string;
+  servers: { id: string; name: string; minecraft: string }[];
   /** 이 PC에 이미 있음 */
   here: boolean;
 }

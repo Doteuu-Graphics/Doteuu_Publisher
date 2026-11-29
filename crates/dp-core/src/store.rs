@@ -1,5 +1,8 @@
-//! Where projects live: `<data>/projects/<id>/` with `dot-project.json`, `files/` (the admin's
-//! own files: configs, presets) and the default publish folder `publish/`.
+//! Where things live:
+//! - servers: `<data>/projects/<id>/` with `dot-project.json`, `files/` (the admin's own files:
+//!   configs, presets), `translations/` and `notices.json`
+//! - projects (D-P13): `<data>/distributions/<id>/` with `dot-distribution.json` and the default
+//!   publish folder `publish/`
 //!
 //! The data folder is the OS app-data folder, or `DP_DATA_DIR` (tests, portable use).
 
@@ -7,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::dist::{DIST_FILE, Dist};
 use crate::error::{Error, Result, invalid, io};
 use crate::project::{Project, check_id};
 
@@ -26,6 +30,16 @@ pub struct ProjectSummary {
     pub minecraft: String,
     pub servers: usize,
     pub items: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistSummary {
+    pub id: String,
+    pub name: String,
+    /// `owner/repo` when it uploads to GitHub
+    pub repository: Option<String>,
+    pub servers: Vec<ProjectSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +134,127 @@ impl Store {
         bytes.push(b'\n');
         std::fs::write(&tmp, &bytes).map_err(io("write", &tmp))?;
         std::fs::rename(&tmp, &path).map_err(io("write", &path))
+    }
+
+    pub fn dist_dir(&self, id: &str) -> Result<PathBuf> {
+        check_id(id, "project id")?;
+        Ok(self.root.join("distributions").join(id))
+    }
+
+    pub fn load_dist(&self, id: &str) -> Result<Dist> {
+        let path = self.dist_dir(id)?.join(DIST_FILE);
+        let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Error::NotFound(format!("project {id}")),
+            _ => Error::Io {
+                what: "read",
+                path: path.display().to_string(),
+                source: e,
+            },
+        })?;
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let dist: Dist = serde_json::from_slice(bytes).map_err(|e| invalid(format!("{DIST_FILE} is damaged ({e})")))?;
+        if dist.id != id {
+            return Err(invalid(format!("{DIST_FILE} says id {} but is in folder {id}", dist.id)));
+        }
+        dist.validate()?;
+        Ok(dist)
+    }
+
+    pub fn save_dist(&self, dist: &Dist) -> Result<()> {
+        dist.validate()?;
+        // a server belongs to one project at most
+        for other in self.dists() {
+            if other.id != dist.id
+                && let Some(s) = other.servers.iter().find(|s| dist.servers.contains(s))
+            {
+                return Err(invalid(format!("서버 {s}는 이미 {} 프로젝트에 있어요", other.name)));
+            }
+        }
+        let dir = self.dist_dir(&dist.id)?;
+        std::fs::create_dir_all(&dir).map_err(io("create folder", &dir))?;
+        let path = dir.join(DIST_FILE);
+        let tmp = dir.join(format!("{DIST_FILE}.tmp"));
+        let mut bytes = serde_json::to_vec_pretty(dist).expect("project serializes");
+        bytes.push(b'\n');
+        std::fs::write(&tmp, &bytes).map_err(io("write", &tmp))?;
+        std::fs::rename(&tmp, &path).map_err(io("write", &path))
+    }
+
+    pub fn create_dist(&self, dist: &Dist) -> Result<()> {
+        if self.dist_dir(&dist.id)?.join(DIST_FILE).exists() {
+            return Err(invalid(format!("프로젝트 {}가 이미 있어요", dist.id)));
+        }
+        self.save_dist(dist)
+    }
+
+    /// Every project that loads
+    pub fn dists(&self) -> Vec<Dist> {
+        let mut out: Vec<Dist> = std::fs::read_dir(self.root.join("distributions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| self.load_dist(&e.file_name().to_string_lossy()).ok())
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    pub fn list_dists(&self) -> Vec<DistSummary> {
+        let servers = self.list();
+        self.dists()
+            .into_iter()
+            .map(|d| DistSummary {
+                repository: d.storage.as_ref().map(|s| match s {
+                    crate::hosting::Storage::GitHub { owner, repo, .. } => format!("{owner}/{repo}"),
+                }),
+                servers: d
+                    .servers
+                    .iter()
+                    .filter_map(|id| servers.iter().find(|s| &s.id == id).cloned())
+                    .collect(),
+                id: d.id,
+                name: d.name,
+            })
+            .collect()
+    }
+
+    /// The project a server belongs to
+    pub fn dist_of(&self, server: &str) -> Option<Dist> {
+        self.dists().into_iter().find(|d| d.servers.iter().any(|s| s == server))
+    }
+
+    pub fn dist_publish_dir(&self, dist: &Dist) -> Result<PathBuf> {
+        let p = PathBuf::from(&dist.publish_dir);
+        Ok(if p.is_absolute() { p } else { self.dist_dir(&dist.id)?.join(p) })
+    }
+
+    /// Servers made before projects existed (D-P13) each become a project of their own, keeping
+    /// their GitHub repository and publish folder, so nothing already published moves.
+    pub fn migrate(&self) -> Result<Vec<String>> {
+        let mut made = Vec::new();
+        let owned: Vec<String> = self.dists().into_iter().flat_map(|d| d.servers).collect();
+        for summary in self.list() {
+            if owned.contains(&summary.id) {
+                continue;
+            }
+            let mut server = self.load(&summary.id)?;
+            let dir = self.project_dir(&server.id)?;
+            let mut id = server.id.clone();
+            let mut n = 2;
+            while self.dist_dir(&id)?.join(DIST_FILE).exists() {
+                let tail = format!("-{n}");
+                id = format!("{}{tail}", &server.id[..server.id.len().min(64 - tail.len())]);
+                n += 1;
+            }
+            let mut dist = Dist::new(&id, &server.name)?;
+            dist.servers = vec![server.id.clone()];
+            dist.storage = server.storage.take();
+            dist.publish_dir = crate::export::publish_dir(&server, &dir).display().to_string();
+            self.create_dist(&dist)?;
+            self.save(&server)?;
+            made.push(dist.id);
+        }
+        Ok(made)
     }
 
     /// Files and folders under the project's `files/`

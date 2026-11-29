@@ -77,7 +77,7 @@
               backends: backends.map((b) => ({ id: b.id.trim(), name: b.name.trim(), software: { name: 'paper', version: minecraft.trim() } })),
             },
     };
-    const p = await app.run(() => call<Project>('projects.create', req));
+    const p = await app.run(() => call<Project>('projects.create', { ...req, distId: app.dist!.id }));
     if (p) {
       await app.loadList();
       await app.open(p.id);
@@ -86,11 +86,8 @@
 </script>
 
 <div class="wrap">
-  <h1>새 서버 만들기</h1>
-  <p class="lead muted">
-    런처 서버 목록에 보일 서버예요.
-    <button class="link" onclick={() => (app.view = 'account')} title="계정 → 배포 저장소에서 보관된 프로젝트를 가져올 수 있어요">이전 프로젝트 가져오기</button>
-  </p>
+  <h1>서버 추가</h1>
+  <p class="lead muted">{app.dist?.name} 프로젝트의 런처 서버 목록에 들어가요.</p>
 
   <div class="section-title">기본</div>
   <div class="group">
@@ -190,7 +187,7 @@
   </div>
 
   <div class="row actions">
-    {#if app.projects.length > 0}<button onclick={() => (app.creating = false)}>취소</button>{/if}
+    <button onclick={() => (app.creating = false)}>취소</button>
     <button class="primary big" onclick={create} disabled={app.busy || !name.trim() || !id || !host.trim() || (loader !== 'none' && !loaderVersion.trim())}>만들기</button>
   </div>
 </div>
@@ -205,16 +202,6 @@
   .lead {
     margin: 0 0 22px;
     font-size: 13.5px;
-  }
-  .link {
-    background: transparent;
-    padding: 0 0 0 6px;
-    color: var(--accent-ink);
-    font-size: inherit;
-  }
-  .link:hover:not(:disabled) {
-    background: transparent;
-    text-decoration: underline;
   }
   .item-row input.narrow,
   .item-row select.narrow {

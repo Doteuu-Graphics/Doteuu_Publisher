@@ -9,9 +9,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dist::{DIST_FILE, Dist};
 use crate::error::{Result, invalid, io};
-use crate::export::Published;
 use crate::github::{GitHub, check_name};
+use crate::project::{Project, check_id};
+use crate::store::Store;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -117,28 +119,33 @@ pub struct Uploaded {
     pub distribution_urls: Vec<String>,
 }
 
-/// After a local publish: release assets first (manifests point at them), then one commit with
-/// `distribution.json` and the new manifests. A failure before the commit leaves players on the
-/// previous release.
 /// Folder in the repository where projects are kept for restoring (public, like everything there)
 pub const BACKUP_DIR: &str = ".publisher";
 
-/// The project file and its translations, kept in the repository so a reinstalled Publisher can
-/// bring the project back (`import`). No secrets live in either. `files/` is not included.
-pub fn backup_files(project: &crate::project::Project, project_dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let base = format!("{BACKUP_DIR}/projects/{}", project.id);
-    let mut bytes = serde_json::to_vec_pretty(project).expect("project serializes");
-    bytes.push(b'\n');
-    let mut out = vec![
-        (
-            format!("{BACKUP_DIR}/repo.json"),
-            br#"{ "format": "dot.publisher-repo", "version": 1 }
+fn repo_marker() -> (String, Vec<u8>) {
+    (
+        format!("{BACKUP_DIR}/repo.json"),
+        br#"{ "format": "dot.publisher-repo", "version": 2 }
 "#
-            .to_vec(),
-        ),
-        (format!("{base}/{}", crate::store::PROJECT_FILE), bytes),
-    ];
-    let tdir = project_dir.join(crate::l10n::TRANSLATIONS_DIR);
+        .to_vec(),
+    )
+}
+
+fn json_bytes<T: Serialize>(v: &T) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec_pretty(v).expect("serializes");
+    bytes.push(b'\n');
+    bytes
+}
+
+/// One server's own files for the backup: its project file, translations and notices
+fn server_backup(server: &Project, server_dir: &Path, base: &str, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut server = server.clone();
+    server.storage = None; // the project holds the storage
+    out.push((format!("{base}/{}", crate::store::PROJECT_FILE), json_bytes(&server)));
+    if let Ok(b) = std::fs::read(server_dir.join(crate::notices::NOTICES_FILE)) {
+        out.push((format!("{base}/{}", crate::notices::NOTICES_FILE), b));
+    }
+    let tdir = server_dir.join(crate::l10n::TRANSLATIONS_DIR);
     for item in std::fs::read_dir(&tdir).into_iter().flatten().flatten() {
         for f in std::fs::read_dir(item.path()).into_iter().flatten().flatten() {
             let (i, n) = (
@@ -154,7 +161,42 @@ pub fn backup_files(project: &crate::project::Project, project_dir: &Path) -> Ve
             }
         }
     }
-    out
+}
+
+/// The project file and each server's project file, translations and notices, kept in the
+/// repository so a reinstalled Publisher can bring the project back (`import`). No secrets live
+/// in any of them. `files/` is not included.
+pub fn backup_files(store: &Store, dist: &Dist) -> Result<Vec<(String, Vec<u8>)>> {
+    let base = format!("{BACKUP_DIR}/projects/{}", dist.id);
+    let mut out = vec![repo_marker(), (format!("{base}/{DIST_FILE}"), json_bytes(dist))];
+    for id in &dist.servers {
+        let server = store.load(id)?;
+        server_backup(&server, &store.project_dir(id)?, &format!("{base}/servers/{id}"), &mut out);
+    }
+    Ok(out)
+}
+
+/// Only the notices part of the backup (the quick notice path)
+pub fn notices_backup(store: &Store, dist: &Dist) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    for id in &dist.servers {
+        let path = store.project_dir(id)?.join(crate::notices::NOTICES_FILE);
+        if let Ok(b) = std::fs::read(&path) {
+            out.push((
+                format!("{BACKUP_DIR}/projects/{}/servers/{id}/{}", dist.id, crate::notices::NOTICES_FILE),
+                b,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteServer {
+    pub id: String,
+    pub name: String,
+    pub minecraft: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -162,65 +204,68 @@ pub fn backup_files(project: &crate::project::Project, project_dir: &Path) -> Ve
 pub struct RemoteProject {
     pub id: String,
     pub name: String,
-    pub minecraft: String,
+    pub servers: Vec<RemoteServer>,
 }
 
-/// Projects kept in a repository by an earlier publish
+fn remote_server(gh: &GitHub, owner: &str, repo: &str, branch: &str, path: &str) -> Result<Option<Project>> {
+    Ok(gh
+        .file(owner, repo, branch, path)?
+        .and_then(|bytes| serde_json::from_slice::<Project>(&bytes).ok()))
+}
+
+/// Projects kept in a repository by an earlier publish. A folder with only a server file (made
+/// before projects existed) is read as a project with that one server.
 pub fn remote_projects(gh: &GitHub, owner: &str, repo: &str, branch: &str) -> Result<Vec<RemoteProject>> {
     let mut out = Vec::new();
     for (id, dir) in gh
         .list_dir(owner, repo, branch, &format!("{BACKUP_DIR}/projects"))?
         .unwrap_or_default()
     {
-        if !dir || crate::project::check_id(&id, "project").is_err() {
+        if !dir || check_id(&id, "project").is_err() {
             continue;
         }
-        let path = format!("{BACKUP_DIR}/projects/{id}/{}", crate::store::PROJECT_FILE);
-        if let Some(bytes) = gh.file(owner, repo, branch, &path)?
-            && let Ok(p) = serde_json::from_slice::<crate::project::Project>(&bytes)
+        let base = format!("{BACKUP_DIR}/projects/{id}");
+        if let Some(bytes) = gh.file(owner, repo, branch, &format!("{base}/{DIST_FILE}"))?
+            && let Ok(d) = serde_json::from_slice::<Dist>(&bytes)
         {
+            let mut servers = Vec::new();
+            for sid in &d.servers {
+                if check_id(sid, "server").is_ok()
+                    && let Some(p) = remote_server(gh, owner, repo, branch, &format!("{base}/servers/{sid}/{}", crate::store::PROJECT_FILE))?
+                {
+                    servers.push(RemoteServer { id: p.id, name: p.name, minecraft: p.minecraft });
+                }
+            }
+            out.push(RemoteProject { id, name: d.name, servers });
+        } else if let Some(p) = remote_server(gh, owner, repo, branch, &format!("{base}/{}", crate::store::PROJECT_FILE))? {
             out.push(RemoteProject {
                 id,
-                name: p.name,
-                minecraft: p.minecraft,
+                name: p.name.clone(),
+                servers: vec![RemoteServer { id: p.id, name: p.name, minecraft: p.minecraft }],
             });
         }
     }
     Ok(out)
 }
 
-/// Brings a project back from the repository into this PC's Publisher
-pub fn import(
+fn import_server(
     gh: &GitHub,
-    store: &crate::store::Store,
-    owner: &str,
-    repo: &str,
-    branch: &str,
-    id: &str,
-) -> Result<crate::project::Project> {
-    crate::project::check_id(id, "project")?;
-    let base = format!("{BACKUP_DIR}/projects/{id}");
+    store: &Store,
+    (owner, repo, branch): (&str, &str, &str),
+    base: &str,
+) -> Result<Project> {
     let bytes = gh
         .file(owner, repo, branch, &format!("{base}/{}", crate::store::PROJECT_FILE))?
-        .ok_or_else(|| invalid(format!("{owner}/{repo}에 {id} 프로젝트가 없어요")))?;
-    let mut project: crate::project::Project =
-        serde_json::from_slice(&bytes).map_err(|e| invalid(format!("저장소의 프로젝트 파일을 읽지 못했어요 ({e})")))?;
-    if project.id != id {
-        return Err(invalid("저장소의 프로젝트 파일 id가 폴더 이름과 달라요"));
+        .ok_or_else(|| invalid(format!("{owner}/{repo}의 {base}에 서버 파일이 없어요")))?;
+    let mut server: Project =
+        serde_json::from_slice(&bytes).map_err(|e| invalid(format!("저장소의 서버 파일을 읽지 못했어요 ({e})")))?;
+    let storage = server.storage.take();
+    store.create(&server)?;
+    let dir = store.project_dir(&server.id)?;
+    if let Some(b) = gh.file(owner, repo, branch, &format!("{base}/{}", crate::notices::NOTICES_FILE))? {
+        let path = dir.join(crate::notices::NOTICES_FILE);
+        std::fs::write(&path, b).map_err(io("write", &path))?;
     }
-    // keep publishing to the repository it came from
-    let release = match &project.storage {
-        Some(Storage::GitHub { release, .. }) => release.clone(),
-        None => default_release(),
-    };
-    project.storage = Some(Storage::GitHub {
-        owner: owner.into(),
-        repo: repo.into(),
-        branch: branch.into(),
-        release,
-    });
-    store.create(&project)?;
-    let dir = store.project_dir(id)?;
     for (item, is_dir) in gh
         .list_dir(owner, repo, branch, &format!("{base}/translations"))?
         .unwrap_or_default()
@@ -244,24 +289,68 @@ pub fn import(
             }
         }
     }
-    Ok(project)
+    server.storage = storage;
+    Ok(server)
 }
 
-pub fn upload(
-    gh: &GitHub,
-    storage: &Storage,
-    publish_dir: &Path,
-    published: &Published,
-    backup: &[(String, Vec<u8>)],
-    progress: &dyn Fn(&str),
-) -> Result<Uploaded> {
-    storage.validate()?;
-    let Storage::GitHub {
-        owner,
-        repo,
-        branch,
+/// Brings a project and its servers back from the repository into this PC's Publisher. It keeps
+/// publishing to the repository it came from.
+pub fn import(gh: &GitHub, store: &Store, owner: &str, repo: &str, branch: &str, id: &str) -> Result<Dist> {
+    check_id(id, "project")?;
+    if store.dist_dir(id)?.join(DIST_FILE).exists() {
+        return Err(invalid(format!("이 PC에 {id} 프로젝트가 이미 있어요")));
+    }
+    let base = format!("{BACKUP_DIR}/projects/{id}");
+    let at = (owner, repo, branch);
+    let (mut dist, servers): (Dist, Vec<Project>) = match gh.file(owner, repo, branch, &format!("{base}/{DIST_FILE}"))? {
+        Some(bytes) => {
+            let d: Dist = serde_json::from_slice(&bytes)
+                .map_err(|e| invalid(format!("저장소의 프로젝트 파일을 읽지 못했어요 ({e})")))?;
+            if d.id != id {
+                return Err(invalid("저장소의 프로젝트 파일 id가 폴더 이름과 달라요"));
+            }
+            for sid in &d.servers {
+                check_id(sid, "server")?;
+                if store.project_dir(sid)?.join(crate::store::PROJECT_FILE).exists() {
+                    return Err(invalid(format!("이 PC에 {sid} 서버가 이미 있어요")));
+                }
+            }
+            let servers = d
+                .servers
+                .iter()
+                .map(|sid| import_server(gh, store, at, &format!("{base}/servers/{sid}")))
+                .collect::<Result<Vec<_>>>()?;
+            (d, servers)
+        }
+        None => {
+            // made before projects existed: the folder is one server
+            if store.project_dir(id)?.join(crate::store::PROJECT_FILE).exists() {
+                return Err(invalid(format!("이 PC에 {id} 서버가 이미 있어요")));
+            }
+            let server = import_server(gh, store, at, &base)?;
+            let d = Dist::new(id, &server.name)?;
+            (d, vec![server])
+        }
+    };
+    dist.servers = servers.iter().map(|s| s.id.clone()).collect();
+    let release = match dist.storage.clone().or_else(|| servers.iter().find_map(|s| s.storage.clone())) {
+        Some(Storage::GitHub { release, .. }) => release,
+        None => default_release(),
+    };
+    dist.storage = Some(Storage::GitHub {
+        owner: owner.into(),
+        repo: repo.into(),
+        branch: branch.into(),
         release,
-    } = storage;
+    });
+    dist.publish_dir = "publish".into();
+    store.create_dist(&dist)?;
+    Ok(dist)
+}
+
+fn checked_repo(gh: &GitHub, storage: &Storage) -> Result<crate::github::RepoInfo> {
+    storage.validate()?;
+    let Storage::GitHub { owner, repo, .. } = storage;
     let info = gh.repo(owner, repo)?;
     if info.private {
         return Err(invalid(
@@ -271,6 +360,38 @@ pub fn upload(
     if !info.can_push {
         return Err(invalid(format!("{}에 쓸 권한이 없어요.", info.full_name)));
     }
+    Ok(info)
+}
+
+fn read_files(publish_dir: &Path, names: &[String]) -> Result<Vec<(String, Vec<u8>)>> {
+    names
+        .iter()
+        .map(|n| {
+            let p = publish_dir.join(n);
+            Ok((n.clone(), std::fs::read(&p).map_err(io("read", &p))?))
+        })
+        .collect()
+}
+
+/// After a local publish: release assets first (manifests point at them), then one commit with
+/// `distribution.json`, the manifests and the notices. A failure before the commit leaves players
+/// on the previous release.
+pub fn upload(
+    gh: &GitHub,
+    storage: &Storage,
+    publish_dir: &Path,
+    names: &[String],
+    updated_at: &str,
+    backup: &[(String, Vec<u8>)],
+    progress: &dyn Fn(&str),
+) -> Result<Uploaded> {
+    let info = checked_repo(gh, storage)?;
+    let Storage::GitHub {
+        owner,
+        repo,
+        branch,
+        release,
+    } = storage;
     progress("릴리스 확인");
     let rel = gh.release(owner, repo, release, branch)?;
     let existing = gh.assets(owner, repo, rel.id)?;
@@ -306,24 +427,11 @@ pub fn upload(
         uploaded += 1;
     }
     progress("명세 올리는 중");
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut names: Vec<String> = vec![published.client_manifest.clone()];
-    names.extend(published.server_manifests.iter().map(|(_, n)| n.clone()));
-    names.push("distribution.json".into());
-    for n in names {
-        let p = publish_dir.join(&n);
-        files.push((n, std::fs::read(&p).map_err(io("read", &p))?));
-    }
+    let mut files = read_files(publish_dir, names)?;
     // Pages serves files as they are (no Jekyll build)
     files.push((".nojekyll".into(), Vec::new()));
     files.extend(backup.iter().cloned());
-    let commit = gh.commit_files(
-        owner,
-        repo,
-        branch,
-        &files,
-        &format!("publish: {}", published.updated_at),
-    )?;
+    let commit = gh.commit_files(owner, repo, branch, &files, &format!("publish: {updated_at}"))?;
     progress("Pages 확인");
     let pages = match gh.pages(owner, repo)? {
         Some(p) => Some(p),
@@ -337,6 +445,22 @@ pub fn upload(
         distribution_urls: storage.distribution_urls(pages.as_deref()),
         pages,
     })
+}
+
+/// The quick notice path: one commit with the notice files (and `distribution.json` when a
+/// server got or lost its notices address). No release assets are involved.
+pub fn upload_notices(
+    gh: &GitHub,
+    storage: &Storage,
+    publish_dir: &Path,
+    names: &[String],
+    backup: &[(String, Vec<u8>)],
+) -> Result<String> {
+    checked_repo(gh, storage)?;
+    let Storage::GitHub { owner, repo, branch, .. } = storage;
+    let mut files = read_files(publish_dir, names)?;
+    files.extend(backup.iter().cloned());
+    gh.commit_files(owner, repo, branch, &files, &format!("notices: {}", crate::time::now_rfc3339()))
 }
 
 #[cfg(test)]

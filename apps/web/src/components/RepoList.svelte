@@ -1,7 +1,7 @@
 <script lang="ts">
   // 배포 저장소: 내 저장소 목록, 새로 만들기, 저장소에 보관된 프로젝트 가져오기(다시 설치한 경우)
   import { onMount } from 'svelte';
-  import { call, type Project } from '../lib/api';
+  import { call, type Dist } from '../lib/api';
   import { github, type RemoteProject, type RepoSummary } from '../lib/github.svelte';
   import { app } from '../lib/state.svelte';
 
@@ -29,12 +29,12 @@
   }
 
   async function bring(r: RepoSummary, id: string) {
-    const p = await app.run(() =>
-      call<Project>('github.importProject', { owner: r.owner, repo: r.name, branch: remote?.branch ?? r.defaultBranch, id }),
+    const d = await app.run(() =>
+      call<Dist>('github.importProject', { owner: r.owner, repo: r.name, branch: remote?.branch ?? r.defaultBranch, id }),
     );
-    if (p) {
+    if (d) {
       await app.loadList();
-      await app.open(p.id);
+      await app.openDist(d.id);
     }
   }
 </script>
@@ -68,7 +68,7 @@
             {:else}
               {#each remote.projects as p (p.id)}
                 <div class="row">
-                  <span class="grow">{p.name} <span class="muted small">· {p.minecraft}</span></span>
+                  <span class="grow">{p.name} <span class="muted small">· 서버 {p.servers.map((s) => s.name).join(', ') || '없음'}</span></span>
                   {#if p.here}
                     <span class="chip">이 PC에 있음</span>
                   {:else}

@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::check::{check_path, client_reserved, overlap, server_reserved};
+use crate::dist::Dist;
 use crate::error::{Result, invalid, io};
 use crate::project::{CLIENT, ItemSource, Placement, Project, Role, SyncPolicy};
 use crate::store::FILES_DIR;
@@ -607,9 +608,54 @@ impl From<crate::Error> for PublishError {
 
 pub fn publish(project: &Project, project_dir: &Path) -> std::result::Result<Published, PublishError> {
     let created = now_rfc3339();
-    let built = build(project, project_dir, &created).map_err(PublishError::Problems)?;
     let out = publish_dir(project, project_dir);
-    std::fs::create_dir_all(&out).map_err(io("create folder", &out))?;
+    let mut dist = read_distribution(&out, &project.id, &project.name)?;
+    let servers = dist["servers"].as_array_mut().expect("checked");
+    let old = servers.iter().position(|s| s["id"] == project.id.as_str());
+    let old_entry = old.map(|i| servers.remove(i));
+    let (published, entry) = write_server(project, project_dir, &out, &created, old_entry)?;
+    let at = old.unwrap_or(servers.len()).min(servers.len());
+    servers.insert(at, entry);
+    write_distribution(&out, &mut dist, &created)?;
+    Ok(published)
+}
+
+/// The publish folder's `distribution.json`, or a new one
+fn read_distribution(out: &Path, id: &str, name: &str) -> std::result::Result<Value, PublishError> {
+    let dist = std::fs::read(out.join("distribution.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
+        .filter(|v| v["format"] == "dot.distribution" && v["servers"].is_array())
+        .unwrap_or_else(|| json!({ "format": "dot.distribution", "schemaVersion": 1, "id": id, "name": name, "servers": [] }));
+    if dist["schemaVersion"].as_u64() != Some(1) {
+        return Err(PublishError::Failed(invalid(
+            "distribution.json in the publish folder is from a newer version",
+        )));
+    }
+    Ok(dist)
+}
+
+fn write_distribution(out: &Path, dist: &mut Value, created: &str) -> Result<()> {
+    dist["updatedAt"] = json!(created);
+    dist["generator"] = json!({ "name": GENERATOR, "version": env!("CARGO_PKG_VERSION") });
+    std::fs::create_dir_all(out).map_err(io("create folder", out))?;
+    let path = out.join("distribution.json");
+    let tmp = out.join("distribution.json.part");
+    std::fs::write(&tmp, pretty(dist)).map_err(io("write", &tmp))?;
+    std::fs::rename(&tmp, &path).map_err(io("write", &path))
+}
+
+/// Writes one server's objects and manifests into `out` and returns its `servers[]` entry,
+/// built on the entry it had before (other channels and unknown fields are kept)
+fn write_server(
+    project: &Project,
+    project_dir: &Path,
+    out: &Path,
+    created: &str,
+    old: Option<Value>,
+) -> std::result::Result<(Published, Value), PublishError> {
+    let built = build(project, project_dir, created).map_err(PublishError::Problems)?;
+    std::fs::create_dir_all(out).map_err(io("create folder", out))?;
 
     let mut written = 0;
     for (sha, bytes) in &built.objects {
@@ -645,23 +691,7 @@ pub fn publish(project: &Project, project_dir: &Path) -> std::result::Result<Pub
         );
     }
 
-    let dist_path = out.join("distribution.json");
-    let mut dist = std::fs::read(&dist_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
-        .filter(|v| v["format"] == "dot.distribution" && v["servers"].is_array())
-        .unwrap_or_else(|| json!({ "format": "dot.distribution", "schemaVersion": 1, "id": project.id, "name": project.name, "servers": [] }));
-    if dist["schemaVersion"].as_u64() != Some(1) {
-        return Err(PublishError::Failed(invalid(
-            "distribution.json in the publish folder is from a newer version",
-        )));
-    }
-    let servers = dist["servers"].as_array_mut().expect("checked");
-    let old = servers.iter().position(|s| s["id"] == project.id.as_str());
-    let mut entry = match old {
-        Some(i) => servers.remove(i),
-        None => json!({}),
-    };
+    let mut entry = old.filter(Value::is_object).unwrap_or_else(|| json!({}));
     let mut channels: Vec<Value> = entry["channels"].as_array().cloned().unwrap_or_default();
     channels.retain(|c| c["id"] != project.channel.id.as_str());
     channels.insert(0, channel);
@@ -698,23 +728,174 @@ pub fn publish(project: &Project, project_dir: &Path) -> std::result::Result<Pub
         Some(s) => e.insert("slideSeconds".into(), json!(s)),
         None => e.remove("slideSeconds"),
     };
-    let at = old.unwrap_or(servers.len()).min(servers.len());
-    servers.insert(at, entry);
-    dist["updatedAt"] = json!(created);
-    dist["generator"] = json!({ "name": GENERATOR, "version": env!("CARGO_PKG_VERSION") });
-    let dist_bytes = pretty(&dist);
-    let tmp = out.join("distribution.json.part");
-    std::fs::write(&tmp, &dist_bytes).map_err(io("write", &tmp))?;
-    std::fs::rename(&tmp, &dist_path).map_err(io("write", &dist_path))?;
 
-    Ok(Published {
+    Ok((
+        Published {
+            dir: out.display().to_string(),
+            client_manifest: client_name,
+            server_manifests: server_names,
+            counts: built.counts,
+            objects_written: written,
+            updated_at: created.to_owned(),
+        },
+        entry,
+    ))
+}
+
+/// A problem in one server of a project
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistProblem {
+    pub server: String,
+    pub server_name: String,
+    #[serde(flatten)]
+    pub problem: Problem,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerPublished {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub published: Published,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistPublished {
+    pub dir: String,
+    pub servers: Vec<ServerPublished>,
+    /// Notice files written, relative to the publish folder
+    pub notices: Vec<String>,
+    pub updated_at: String,
+}
+
+impl DistPublished {
+    /// Files to commit (manifests, notices and `distribution.json`)
+    pub fn files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in &self.servers {
+            out.push(s.published.client_manifest.clone());
+            out.extend(s.published.server_manifests.iter().map(|(_, n)| n.clone()));
+        }
+        out.extend(self.notices.iter().cloned());
+        out.push("distribution.json".into());
+        out
+    }
+}
+
+pub enum DistPublishError {
+    Problems(Vec<DistProblem>),
+    Failed(crate::Error),
+}
+
+impl From<crate::Error> for DistPublishError {
+    fn from(e: crate::Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+fn failed(e: PublishError) -> crate::Error {
+    match e {
+        PublishError::Failed(e) => e,
+        PublishError::Problems(list) => invalid(format!("{} problems", list.len())),
+    }
+}
+
+/// The project's servers, each seen with the project's storage (object addresses depend on it)
+fn dist_servers(store: &crate::store::Store, dist: &Dist) -> Result<Vec<(Project, PathBuf)>> {
+    dist.servers
+        .iter()
+        .map(|id| {
+            let mut p = store.load(id)?;
+            p.storage = dist.storage.clone();
+            Ok((p, store.project_dir(id)?))
+        })
+        .collect()
+}
+
+/// Problems in every server of the project
+pub fn check_dist(store: &crate::store::Store, dist: &Dist) -> Result<Vec<DistProblem>> {
+    let mut out = Vec::new();
+    for (p, dir) in dist_servers(store, dist)? {
+        out.extend(check(&p, &dir).into_iter().map(|problem| DistProblem {
+            server: p.id.clone(),
+            server_name: p.name.clone(),
+            problem,
+        }));
+    }
+    Ok(out)
+}
+
+/// Publishes the whole project into its publish folder: every server's manifests, every server's
+/// notices, and one `distribution.json` listing exactly the project's servers in order.
+pub fn publish_dist(store: &crate::store::Store, dist: &Dist) -> std::result::Result<DistPublished, DistPublishError> {
+    let problems = check_dist(store, dist)?;
+    if !problems.is_empty() {
+        return Err(DistPublishError::Problems(problems));
+    }
+    let created = now_rfc3339();
+    let out = store.dist_publish_dir(dist)?;
+    let mut doc = read_distribution(&out, &dist.id, &dist.name).map_err(failed)?;
+    let mut old: Vec<Value> = doc["servers"].as_array().cloned().unwrap_or_default();
+    let mut servers = Vec::new();
+    let mut entries = Vec::new();
+    let mut notices = Vec::new();
+    for (p, dir) in dist_servers(store, dist)? {
+        let prev = old.iter().position(|s| s["id"] == p.id.as_str()).map(|i| old.remove(i));
+        let (published, mut entry) = write_server(&p, &dir, &out, &created, prev).map_err(failed)?;
+        let ex = crate::notices::export(&p, &dir, &out)?;
+        set_notices(&mut entry, ex.url.as_deref());
+        notices.extend(ex.files);
+        entries.push(entry);
+        servers.push(ServerPublished { id: p.id.clone(), name: p.name.clone(), published });
+    }
+    // servers no longer in the project leave the launcher list
+    doc["servers"] = Value::Array(entries);
+    doc["id"] = json!(dist.id);
+    doc["name"] = json!(dist.name);
+    write_distribution(&out, &mut doc, &created)?;
+    Ok(DistPublished {
         dir: out.display().to_string(),
-        client_manifest: client_name,
-        server_manifests: server_names,
-        counts: built.counts,
-        objects_written: written,
+        servers,
+        notices,
         updated_at: created,
     })
+}
+
+fn set_notices(entry: &mut Value, url: Option<&str>) {
+    let e = entry.as_object_mut().expect("object");
+    match url {
+        Some(u) => e.insert("notices".into(), json!({ "url": u })),
+        None => e.remove("notices"),
+    };
+}
+
+/// Writes only the notices (and their addresses in `distribution.json`): the quick path after a
+/// notice is added, changed or removed. Servers not published yet are skipped. Returns the notice
+/// files and whether `distribution.json` changed.
+pub fn publish_notices(store: &crate::store::Store, dist: &Dist) -> Result<(Vec<String>, bool)> {
+    let out = store.dist_publish_dir(dist)?;
+    let created = now_rfc3339();
+    let mut doc = read_distribution(&out, &dist.id, &dist.name).map_err(failed)?;
+    let before = doc["servers"].clone();
+    let mut files = Vec::new();
+    for (p, dir) in dist_servers(store, dist)? {
+        let ex = crate::notices::export(&p, &dir, &out)?;
+        files.extend(ex.files);
+        if let Some(entry) = doc["servers"]
+            .as_array_mut()
+            .and_then(|list| list.iter_mut().find(|s| s["id"] == p.id.as_str()))
+        {
+            set_notices(entry, ex.url.as_deref());
+        }
+    }
+    let changed = doc["servers"] != before;
+    if changed {
+        write_distribution(&out, &mut doc, &created)?;
+    }
+    Ok((files, changed))
 }
 
 #[cfg(test)]

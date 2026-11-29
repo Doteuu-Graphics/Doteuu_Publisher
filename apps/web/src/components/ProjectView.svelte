@@ -4,13 +4,16 @@
   import L10nTab from './L10nTab.svelte';
   import ServersTab from './ServersTab.svelte';
   import FilesTab from './FilesTab.svelte';
-  import PublishTab from './PublishTab.svelte';
   import SettingsTab from './SettingsTab.svelte';
+  import NoticesTab from './NoticesTab.svelte';
 
   const p = $derived(app.current!);
 </script>
 
 <header>
+  {#if app.dist}
+    <button class="crumb" onclick={() => app.run(() => app.openDist(app.dist!.id))}>{app.dist.name} ›</button>
+  {/if}
   <h1>{p.name}</h1>
   <div class="muted meta" title={p.bedrock ? `베드락 ${p.bedrock.host}:${p.bedrock.port ?? 19132}` : ''}>
     {p.minecraft} · {p.loader ? p.loader.type : '바닐라'} · {p.address.host}{p.address.port ? `:${p.address.port}` : ''}
@@ -22,7 +25,7 @@
   {:else if app.tab === 'l10n'}<L10nTab />
   {:else if app.tab === 'files'}<FilesTab />
   {:else if app.tab === 'servers'}<ServersTab />
-  {:else if app.tab === 'publish'}<PublishTab />
+  {:else if app.tab === 'notices'}<NoticesTab />
   {:else}<SettingsTab />{/if}
 {/key}
 
@@ -35,5 +38,16 @@
   }
   .meta {
     font-size: 13px;
+  }
+  .crumb {
+    align-self: flex-start;
+    background: transparent;
+    padding: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .crumb:hover:not(:disabled) {
+    background: transparent;
+    color: var(--accent-ink);
   }
 </style>

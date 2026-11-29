@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { call } from './lib/api';
-  import { app, TABS } from './lib/state.svelte';
+  import { app, PROJECT_TABS, TABS } from './lib/state.svelte';
   import { applyTheme, loadTheme } from './lib/theme';
   import { inTauri, win } from './lib/window';
   import NewProject from './components/NewProject.svelte';
@@ -9,6 +9,10 @@
   import AppSettings from './components/AppSettings.svelte';
   import AccountPage from './components/AccountPage.svelte';
   import Wordmark from './components/Wordmark.svelte';
+  import Dashboard from './components/Dashboard.svelte';
+  import ProjectsPage from './components/ProjectsPage.svelte';
+  import NewDist from './components/NewDist.svelte';
+  import DistView from './components/DistView.svelte';
 
   let version = $state('');
   let maximized = $state(false);
@@ -20,8 +24,7 @@
       version = info.version;
       app.dataDir = info.dataDir;
       await app.loadList();
-      if (app.projects.length > 0) await app.open(app.projects[0].id);
-      else app.view = 'new';
+      app.view = 'dashboard';
     });
     if (inTauri) {
       const sync = async () => (maximized = await win.isMaximized());
@@ -33,7 +36,15 @@
     }
   });
 
-  const showTabs = $derived(app.view === 'project' && !!app.current);
+  const tabs = $derived(
+    app.view === 'server' && app.current
+      ? TABS.map((t) => ({ ...t, active: app.tab === t.id, go: () => (app.tab = t.id) }))
+      : app.view === 'project' && app.dist
+        ? PROJECT_TABS.map((t) => ({ ...t, active: app.projectTab === t.id, go: () => (app.projectTab = t.id) }))
+        : [],
+  );
+  const openServers = $derived(app.dists.find((d) => d.id === app.dist?.id)?.servers ?? []);
+  const inProject = $derived(['project', 'server', 'new-server'].includes(app.view));
 </script>
 
 <div class="frame">
@@ -43,21 +54,19 @@
     </div>
 
     <nav class="tabs" data-tauri-drag-region>
-      {#if showTabs}
-        {#each TABS as t}
-          <button class="tab" class:active={app.tab === t.id} onclick={() => (app.tab = t.id)}>{t.label}</button>
-        {/each}
-      {/if}
+      {#each tabs as t (t.id)}
+        <button class="tab" class:active={t.active} onclick={t.go}>{t.label}</button>
+      {/each}
     </nav>
 
     <div class="right" data-tauri-drag-region>
-      <button class="icon" class:active={app.view === 'settings'} title="설정" aria-label="설정" onclick={() => (app.view = app.view === 'settings' ? 'project' : 'settings')}>
+      <button class="icon" class:active={app.view === 'settings'} title="설정" aria-label="설정" onclick={() => (app.view = app.view === 'settings' ? 'dashboard' : 'settings')}>
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
         </svg>
       </button>
-      <button class="account" class:active={app.view === 'account'} onclick={() => (app.view = app.view === 'account' ? 'project' : 'account')}>
+      <button class="account" class:active={app.view === 'account'} onclick={() => (app.view = app.view === 'account' ? 'dashboard' : 'account')}>
         <span class="avatar">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" /></svg>
         </span>
@@ -84,33 +93,69 @@
 
   <div class="body">
     <aside class="glass sidebar">
-      <div class="section">서버</div>
-      {#each app.projects as p (p.id)}
-        <button class="nav" class:active={app.view === 'project' && app.current?.id === p.id} onclick={() => app.run(() => app.open(p.id))}>
-          <span class="badge">{p.name.slice(0, 1)}</span>
-          <span class="nav-text">
-            <span class="name">{p.name}</span>
-            <span class="meta">{p.minecraft} · 서버 {p.servers}</span>
-          </span>
-        </button>
-      {/each}
-      <button class="nav add" class:active={app.view === 'new'} onclick={() => (app.view = 'new')}>
-        <span class="badge plus">+</span>
-        <span class="name">새 서버 만들기</span>
+      <button class="nav main" class:active={app.view === 'dashboard'} onclick={() => (app.view = 'dashboard')}>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"
+          ><rect x="3.5" y="3.5" width="7" height="7" rx="1.8" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.8" /><rect
+            x="3.5"
+            y="13.5"
+            width="7"
+            height="7"
+            rx="1.8"
+          /><rect x="13.5" y="13.5" width="7" height="7" rx="1.8" /></svg
+        >
+        <span class="name">대시보드</span>
       </button>
+      <button
+        class="nav main"
+        class:active={app.view === 'projects' || app.view === 'new-project'}
+        onclick={() => (app.view = 'projects')}
+      >
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"
+          ><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg
+        >
+        <span class="name">프로젝트</span>
+      </button>
+
+      {#if app.dist && inProject}
+        <button class="section" class:active={app.view === 'project'} onclick={() => app.run(() => app.openDist(app.dist!.id))}>
+          <span class="grow">{app.dist.name}</span>
+          <span class="count">서버 {openServers.length}</span>
+        </button>
+        {#each openServers as s (s.id)}
+          <button class="nav" class:active={app.view === 'server' && app.current?.id === s.id} onclick={() => app.run(() => app.open(s.id))}>
+            <span class="badge">{s.name.slice(0, 1)}</span>
+            <span class="nav-text">
+              <span class="name">{s.name}</span>
+              <span class="meta">{s.minecraft}</span>
+            </span>
+          </button>
+        {/each}
+        <button class="nav add" class:active={app.view === 'new-server'} onclick={() => (app.view = 'new-server')}>
+          <span class="badge plus">+</span>
+          <span class="name">서버 추가</span>
+        </button>
+      {/if}
     </aside>
 
     <main>
       {#if app.error}
         <div class="note danger top-error">{app.error}</div>
       {/if}
-      {#if app.view === 'new'}
+      {#if app.view === 'dashboard'}
+        <Dashboard />
+      {:else if app.view === 'projects'}
+        <ProjectsPage />
+      {:else if app.view === 'new-project'}
+        <NewDist />
+      {:else if app.view === 'project' && app.dist}
+        <DistView />
+      {:else if app.view === 'new-server' && app.dist}
         <NewProject />
       {:else if app.view === 'settings'}
         <AppSettings {version} />
       {:else if app.view === 'account'}
         <AccountPage />
-      {:else if app.current}
+      {:else if app.view === 'server' && app.current}
         <ProjectView />
       {/if}
     </main>
@@ -241,11 +286,38 @@
     gap: 3px;
     overflow-y: auto;
   }
+  .nav.main {
+    gap: 12px;
+    padding: 9px 12px;
+    color: var(--muted);
+  }
+  .nav.main.active {
+    color: var(--text);
+  }
+  .nav.main .name {
+    font-weight: 600;
+  }
   .section {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 18px 0 4px;
+    padding: 6px 10px;
     font-size: 12px;
     font-weight: 600;
     color: var(--muted);
-    padding: 2px 10px 8px;
+    background: transparent;
+    text-align: left;
+    border-radius: 8px;
+  }
+  .section:hover:not(:disabled),
+  .section.active {
+    color: var(--text);
+    background: var(--glass);
+  }
+  .section .count {
+    font-weight: 500;
+    opacity: 0.8;
   }
   .nav {
     display: flex;

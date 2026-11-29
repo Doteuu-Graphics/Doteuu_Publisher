@@ -11,6 +11,16 @@ pub fn now_rfc3339() -> String {
     rfc3339(secs)
 }
 
+/// `YYYY-MM-DD` or a longer RFC 3339 time starting with it (MANIFEST_V1 §7.5 `publishedAt`)
+pub fn rfc3339_ok(v: &str) -> Option<()> {
+    let b = v.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
+    (digits(0..4) && b.get(4) == Some(&b'-') && digits(5..7) && b.get(7) == Some(&b'-') && digits(8..10)
+        && (b.len() == 10 || b.get(10) == Some(&b'T'))
+        && v.len() <= 40)
+        .then_some(())
+}
+
 pub fn rfc3339(unix: u64) -> String {
     let days = (unix / 86_400) as i64;
     let rem = unix % 86_400;

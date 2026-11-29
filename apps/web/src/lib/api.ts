@@ -191,6 +191,53 @@ export interface Published {
   updatedAt: string;
 }
 
+/** 프로젝트 = 런처 하나가 읽는 distribution.json 하나 (서버 여러 개, 저장소 하나) */
+export interface Dist {
+  format: string;
+  schemaVersion: number;
+  id: string;
+  name: string;
+  description?: string;
+  servers: string[];
+  storage?: Storage;
+  publishDir: string;
+}
+export interface DistSummary {
+  id: string;
+  name: string;
+  repository?: string;
+  servers: ProjectSummary[];
+}
+export interface DistProblem extends Problem {
+  server: string;
+  serverName: string;
+}
+export interface ServerPublished extends Published {
+  id: string;
+  name: string;
+}
+export interface DistPublished {
+  dir: string;
+  servers: ServerPublished[];
+  notices: string[];
+  updatedAt: string;
+}
+export interface Notice {
+  id: string;
+  title: string;
+  publishedAt: string;
+  summary?: string;
+  image?: ImageSource;
+  pinned: boolean;
+  body: string;
+}
+/** 공지를 저장한 뒤 저장소에 올린 결과 */
+export interface NoticeSync {
+  published: 'github' | 'local' | 'failed' | 'none';
+  commit?: string;
+  error?: string;
+}
+
 export const CLIENT = 'client';
 
 export function targetName(p: Project, id: string): string {

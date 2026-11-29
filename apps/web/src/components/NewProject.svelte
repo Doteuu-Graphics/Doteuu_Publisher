@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, type Project, type SoftwareName } from '../lib/api';
+  import { call, hostKind, type Project, type SoftwareName } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   let name = $state('');
@@ -114,6 +114,11 @@
   <div class="card grid">
     <label class="field"><span>접속 주소</span><input bind:value={host} placeholder="play.example.com" /></label>
     <label class="field"><span>포트 (비우면 25565)</span><input bind:value={port} inputmode="numeric" /></label>
+    {#if host.trim() && hostKind(host) === 'unreachable'}
+      <div class="note danger check">집 안·이 PC에서만 닿는 주소예요. 바깥 플레이어는 접속할 수 없어요.</div>
+    {:else if host.trim() && hostKind(host) === 'publicIp'}
+      <div class="note warn check">IP 주소는 공개 배포 파일에 그대로 올라가요. 집 공유기 주소라면 도메인을 쓰는 걸 권해요. (게시할 때 한 번 더 확인해요)</div>
+    {/if}
     <label class="row check"><input type="checkbox" bind:checked={crossplay} /> 베드락으로도 들어올 수 있어요 (Geyser)</label>
     {#if crossplay}
       <label class="field"><span>베드락 주소 (비우면 같은 주소)</span><input bind:value={bedrockHost} /></label>

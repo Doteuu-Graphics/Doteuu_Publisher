@@ -136,6 +136,61 @@ pub fn client_reserved(path: &str) -> Option<&'static str> {
     None
 }
 
+/// What a server address is, for the publish safety check
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostKind {
+    /// A domain name: the address in the published files stays the name
+    Name,
+    /// A public IP (for example a home router's): readable by anyone in the public files and kept
+    /// in git history; allowed only after the admin confirms
+    PublicIp,
+    /// localhost, private, link-local, CGNAT or documentation addresses: players outside cannot reach it
+    Unreachable,
+}
+
+pub fn host_kind(host: &str) -> HostKind {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost") {
+        return HostKind::Unreachable;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Err(_) => HostKind::Name,
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let o = ip.octets();
+            let cgnat = o[0] == 100 && (64..128).contains(&o[1]);
+            let documentation = matches!((o[0], o[1], o[2]), (192, 0, 2) | (198, 51, 100) | (203, 0, 113));
+            if ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || cgnat
+                || documentation
+            {
+                HostKind::Unreachable
+            } else {
+                HostKind::PublicIp
+            }
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            let s = ip.segments();
+            let unique_local = (s[0] & 0xfe00) == 0xfc00;
+            let link_local = (s[0] & 0xffc0) == 0xfe80;
+            let documentation = s[0] == 0x2001 && s[1] == 0x0db8;
+            if ip.is_loopback() || ip.is_unspecified() || unique_local || link_local || documentation {
+                HostKind::Unreachable
+            } else {
+                HostKind::PublicIp
+            }
+        }
+    }
+}
+
 /// §2.4: no path twice (ignoring case), no path inside another
 pub fn overlap(paths: &[&str]) -> Option<(String, String)> {
     let mut lower: Vec<(String, &str)> = paths.iter().map(|p| (p.to_lowercase(), *p)).collect();
@@ -183,6 +238,27 @@ mod tests {
         assert!(client_reserved("servers.dat").is_some());
         assert!(client_reserved("options.txt").is_none());
         assert!(client_reserved("config/.env").is_some());
+    }
+
+    #[test]
+    fn classifies_hosts() {
+        assert_eq!(host_kind("play.example.com"), HostKind::Name);
+        assert_eq!(host_kind("8.8.8.8"), HostKind::PublicIp);
+        assert_eq!(host_kind("[2606:4700::1111]"), HostKind::PublicIp);
+        for bad in [
+            "192.168.0.10",
+            "10.1.2.3",
+            "172.16.0.1",
+            "127.0.0.1",
+            "localhost",
+            "100.64.0.1",
+            "192.0.2.10",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert_eq!(host_kind(bad), HostKind::Unreachable, "{bad}");
+        }
     }
 
     #[test]

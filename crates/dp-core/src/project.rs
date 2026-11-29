@@ -46,6 +46,10 @@ pub struct Project {
     /// Where "publish" writes the publish folder; relative to the project folder or absolute
     #[serde(default = "default_publish_dir")]
     pub publish_dir: String,
+    /// The admin confirmed that a public IP in the server address may be published
+    /// (the publish folder is public and git history keeps it)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_ip_address: bool,
 }
 
 fn default_publish_dir() -> String {
@@ -335,6 +339,7 @@ impl Project {
             },
             publish_dir: default_publish_dir(),
             storage: None,
+            allow_ip_address: false,
         };
         project.validate()?;
         Ok(project)

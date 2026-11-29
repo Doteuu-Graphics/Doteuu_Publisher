@@ -110,6 +110,27 @@ export interface Project {
   clientManaged: string[];
   publishDir: string;
   storage?: Storage;
+  allowIpAddress?: boolean;
+}
+
+/** 공개 파일에 올라갈 주소의 종류 (dp-core check::host_kind와 같은 규칙) */
+export function hostKind(host: string): 'name' | 'publicIp' | 'unreachable' {
+  const h = host.trim().replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.localhost')) return 'unreachable';
+  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b, c] = v4.slice(1).map(Number);
+    const local =
+      a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b < 128) || (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) || a >= 224;
+    return local ? 'unreachable' : 'publicIp';
+  }
+  if (h.includes(':') && /^[0-9a-f:.]+$/.test(h)) {
+    const local = h === '::1' || h === '::' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith('2001:db8');
+    return local ? 'unreachable' : 'publicIp';
+  }
+  return 'name';
 }
 export interface Storage {
   kind: 'github';

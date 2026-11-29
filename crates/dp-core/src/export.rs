@@ -324,6 +324,30 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         });
         return Err(problems);
     }
+    // the server address ends up in a public file: no unreachable addresses, no IP without consent
+    let mut hosts = vec![("접속 주소", &project.address.host)];
+    if let Some(b) = &project.bedrock {
+        hosts.push(("베드락 주소", &b.host));
+    }
+    for (what, host) in hosts {
+        let message = match crate::check::host_kind(host) {
+            crate::check::HostKind::Name => None,
+            crate::check::HostKind::Unreachable => Some(format!(
+                "{what} {host}: 집 안·이 PC에서만 닿는 주소라 바깥 플레이어는 접속할 수 없어요. 도메인이나 외부 주소를 적으세요."
+            )),
+            crate::check::HostKind::PublicIp if !project.allow_ip_address => Some(format!(
+                "{what} {host}: IP 주소가 공개 배포 파일에 그대로 올라가요(누구나 볼 수 있고 git 기록에 남아요). 도메인을 쓰거나, 설정에서 공개해도 된다고 확인하세요."
+            )),
+            crate::check::HostKind::PublicIp => None,
+        };
+        if let Some(message) = message {
+            problems.push(Problem {
+                item: None,
+                target: CLIENT.into(),
+                message,
+            });
+        }
+    }
     let l10n = match crate::l10n::output(project, project_dir) {
         Ok(out) => out,
         Err(list) => {
@@ -693,6 +717,21 @@ mod tests {
         assert_eq!(again.objects_written, 0);
         let dist2: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
         assert_eq!(dist2["servers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn guards_the_server_address() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = fixtures::network();
+        p.address.host = "192.168.0.10".into();
+        assert!(check(&p, tmp.path())[0].message.contains("바깥 플레이어"));
+        p.address.host = "8.8.8.8".into();
+        assert!(check(&p, tmp.path())[0].message.contains("IP 주소"));
+        p.allow_ip_address = true;
+        assert!(check(&p, tmp.path()).is_empty());
+        p.address.host = "play.example.com".into();
+        p.allow_ip_address = false;
+        assert!(check(&p, tmp.path()).is_empty());
     }
 
     #[test]

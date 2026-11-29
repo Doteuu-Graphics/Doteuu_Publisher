@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, type Project, type Storage } from '../lib/api';
+  import { call, hostKind, type Project, type Storage } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -77,6 +77,18 @@
     <span>포트</span>
     <input value={p.address.port ?? ''} onchange={(e) => edit((d) => (d.address.port = num(e.currentTarget.value)))} />
   </label>
+  {#if hostKind(p.address.host) === 'unreachable' || (p.bedrock && hostKind(p.bedrock.host) === 'unreachable')}
+    <div class="note danger wide">집 안·이 PC에서만 닿는 주소예요(192.168.x.x, localhost 등). 바깥 플레이어는 접속할 수 없어요. 도메인이나 외부 주소를 적으세요.</div>
+  {:else if hostKind(p.address.host) === 'publicIp' || (p.bedrock && hostKind(p.bedrock.host) === 'publicIp')}
+    <div class="note warn wide">
+      IP 주소는 공개 배포 파일(<span class="mono">distribution.json</span>)에 그대로 올라가 누구나 볼 수 있고, GitHub에 올리면 나중에 바꿔도 기록에 남아요. 집 공유기의
+      주소라면 <strong>도메인</strong>(예: play.내도메인.com → 이 IP)을 쓰는 걸 권해요. IP가 바뀌어도 다시 게시할 필요가 없어요.
+      <label class="row consent">
+        <input type="checkbox" checked={!!p.allowIpAddress} onchange={(e) => edit((d) => (d.allowIpAddress = e.currentTarget.checked || undefined))} />
+        알고 있어요. 이 IP를 공개해도 돼요.
+      </label>
+    </div>
+  {/if}
   {#if p.bedrock}
     <label class="field">
       <span>베드락 주소</span>
@@ -163,6 +175,10 @@
   }
   .wide {
     grid-column: 1 / -1;
+  }
+  .consent {
+    margin-top: 8px;
+    color: var(--text);
   }
   .group {
     margin: 8px 0;

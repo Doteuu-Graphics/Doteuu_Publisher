@@ -41,11 +41,14 @@
     <div class="item-row">
       <div class="text">
         <span class="title">Dot Publisher {version}</span>
-        <span class="desc">Designed and developed by Doteuu</span>
+        <span class="desc">Powered by Dot. Publisher &amp; Dot. Core</span>
       </div>
     </div>
   </div>
-  <p class="legal">Not an official Minecraft product. Not affiliated with Mojang or Microsoft.</p>
+  <p class="legal">
+    Copyright (C) 2026 Doteuu · GNU GPL v3.0 (추가 조항 포함), 보증 없음 · github.com/Doteuu-Graphics/Doteuu_Publisher<br />
+    Not an official Minecraft product. Not affiliated with Mojang or Microsoft.
+  </p>
 </div>
 
 <style>

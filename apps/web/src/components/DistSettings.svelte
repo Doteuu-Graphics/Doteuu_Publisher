@@ -55,6 +55,17 @@
     checkMsg = { tone: 'ok', text: `${r.owner}/${r.name}를 만들어 연결했어요.` };
   }
 
+  async function removeProject() {
+    if (!confirm(`${d.name} 프로젝트와 서버 ${d.servers.length}개를 휴지통으로 옮길까요?
+데이터 폴더의 trash 안에 남아 있어 되살릴 수 있어요. GitHub에 이미 올린 배포는 지우지 않아요.`)) return;
+    await app.run(async () => {
+      await call('dists.delete', { distId: d.id });
+      await app.loadList();
+      app.dist = null;
+      app.view = 'projects';
+    });
+  }
+
   async function checkRepo() {
     checkMsg = null;
     const r = await app.run(() =>
@@ -130,6 +141,14 @@
     </div>
   </div>
 </details>
+
+<div class="section-title">프로젝트 지우기</div>
+<div class="group">
+  <div class="item-row">
+    <div class="text"><span class="title">휴지통으로 옮기기</span><span class="desc">이 프로젝트와 서버들을 데이터 폴더의 trash로 옮겨요</span></div>
+    <button class="ghost danger" disabled={app.busy} onclick={removeProject}>지우기</button>
+  </div>
+</div>
 
 <style>
   .id,

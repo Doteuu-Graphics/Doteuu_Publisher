@@ -1,5 +1,6 @@
 <script lang="ts">
   // 프로젝트 화면: 서버 목록(런처에 보일 순서) · 게시 · 설정(올릴 곳)
+  import { call } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import PublishTab from './PublishTab.svelte';
   import DistSettings from './DistSettings.svelte';
@@ -7,6 +8,29 @@
   const d = $derived(app.dist!);
   const servers = $derived(app.dists.find((x) => x.id === d.id)?.servers ?? []);
   const repo = $derived(d.storage ? `${d.storage.owner}/${d.storage.repo}` : '이 PC의 배포 폴더');
+
+  /** 서버 복제: 아이디는 `<원래>-copy`, 겹치면 숫자를 붙인다 */
+  async function duplicate(id: string, name: string) {
+    const taken = new Set(app.dists.flatMap((x) => x.servers.map((s) => s.id)));
+    const base = `${id}`.slice(0, 56) + '-copy';
+    let newId = base;
+    for (let n = 2; taken.has(newId); n++) newId = `${base}-${n}`;
+    await app.run(async () => {
+      await call('projects.duplicate', { distId: d.id, projectId: id, newId, newName: `${name} 사본` });
+      await app.loadList();
+      await app.openDist(d.id);
+    });
+  }
+
+  async function remove(id: string, name: string) {
+    if (!confirm(`${name} 서버를 이 프로젝트에서 빼고 휴지통으로 옮길까요?
+데이터 폴더의 trash 안에 남아 있어 되살릴 수 있어요. 이미 게시한 배포는 다음 게시 때 바뀌어요.`)) return;
+    await app.run(async () => {
+      await call('projects.delete', { distId: d.id, projectId: id });
+      await app.loadList();
+      await app.openDist(d.id);
+    });
+  }
 
   function move(i: number, by: number) {
     const list = [...d.servers];
@@ -43,6 +67,12 @@
           </button>
           <button class="icon-btn" title="아래로" disabled={i === servers.length - 1} onclick={() => move(i, 1)}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          <button class="icon-btn" title="복제" disabled={app.busy} onclick={() => duplicate(s.id, s.name)}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>
+          </button>
+          <button class="icon-btn" title="휴지통으로" disabled={app.busy} onclick={() => remove(s.id, s.name)}>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
           </button>
         </div>
       {/each}

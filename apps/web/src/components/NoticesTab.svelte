@@ -3,12 +3,15 @@
   import { onMount } from 'svelte';
   import { call, type ImageSource, type Notice, type NoticeSync } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import { linkClicks, markdown } from '../lib/markdown';
 
   const p = $derived(app.current!);
   let items = $state<Notice[]>([]);
   let images = $state<string[]>([]);
   let editing = $state<Notice | null>(null);
   let confirmDelete = $state<string | null>(null);
+  /** 본문을 런처처럼 그려 보기 (유튜브 주소 한 줄은 런처에서 영상 카드가 된다) */
+  let preview = $state(false);
   let result = $state<{ tone: 'ok' | 'warn'; text: string } | null>(null);
 
   onMount(async () => {
@@ -118,9 +121,19 @@
       <div class="text"><span class="title">맨 위에 고정</span></div>
       <input type="checkbox" class="switch" bind:checked={editing.pinned} />
     </label>
+    <div class="row tabs">
+      <button class:on={!preview} onclick={() => (preview = false)}>쓰기</button>
+      <button class:on={preview} onclick={() => (preview = true)}>미리 보기</button>
+    </div>
+    {#if preview}
+      <div class="item-row body preview">
+        <div class="md" onclick={linkClicks} role="presentation">{@html markdown(editing.body || '_본문이 비어 있어요._')}</div>
+      </div>
+    {:else}
     <div class="item-row body">
       <textarea bind:value={editing.body} rows="14" placeholder={'본문 (마크다운)\n\n# 제목\n내용, **굵게**, [링크](https://…), 유튜브 주소 한 줄이면 영상'}></textarea>
     </div>
+    {/if}
   </div>
   <div class="row actions">
     {#if editing.id}
@@ -204,6 +217,30 @@
   }
   .body {
     padding: 8px;
+  }
+  .tabs {
+    gap: 4px;
+  }
+  .tabs button {
+    padding: 4px 12px;
+    border-radius: 99px;
+    background: transparent;
+  }
+  .tabs button.on {
+    background: var(--glass-strong, rgba(127, 127, 127, 0.18));
+  }
+  .preview .md {
+    width: 100%;
+    min-height: 200px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .preview .md :global(img) {
+    max-width: 100%;
+    border-radius: 8px;
+  }
+  .preview .md :global(a) {
+    color: var(--accent, #4b7a35);
   }
   .body textarea {
     flex: 1;

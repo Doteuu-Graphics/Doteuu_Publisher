@@ -143,6 +143,69 @@ impl Store {
         std::fs::rename(&tmp, &path).map_err(io("write", &path))
     }
 
+    /// Moves a folder into `<root>/trash/<kind>/<id>-<time>` (kept; the admin empties the trash)
+    fn to_trash(&self, dir: &Path, kind: &str, id: &str) -> Result<PathBuf> {
+        let trash = self.root.join("trash").join(kind);
+        std::fs::create_dir_all(&trash).map_err(io("create folder", &trash))?;
+        let target = trash.join(format!("{id}-{}", crate::time::now_rfc3339().replace(':', "-")));
+        std::fs::rename(dir, &target).map_err(io("move to trash", dir))?;
+        Ok(target)
+    }
+
+    /// Moves a server (project) folder to the trash
+    pub fn trash_project(&self, id: &str) -> Result<PathBuf> {
+        let dir = self.project_dir(id)?;
+        if !dir.join(PROJECT_FILE).exists() {
+            return Err(Error::NotFound(format!("project {id}")));
+        }
+        self.to_trash(&dir, "servers", id)
+    }
+
+    /// Moves a project (distribution) folder to the trash
+    pub fn trash_dist(&self, id: &str) -> Result<PathBuf> {
+        let dir = self.dist_dir(id)?;
+        if !dir.exists() {
+            return Err(Error::NotFound(format!("distribution {id}")));
+        }
+        self.to_trash(&dir, "projects", id)
+    }
+
+    /// Copies a server (project) under a new id and name; its publish folder is not copied
+    pub fn duplicate(&self, id: &str, new_id: &str, new_name: &str) -> Result<Project> {
+        let mut project = self.load(id)?;
+        let from = self.project_dir(id)?;
+        let to = self.project_dir(new_id)?;
+        if to.exists() {
+            return Err(invalid(format!("project {new_id} already exists")));
+        }
+        let skip = from.join(&project.publish_dir);
+        fn copy(from: &Path, to: &Path, skip: &Path) -> std::io::Result<()> {
+            std::fs::create_dir_all(to)?;
+            for e in std::fs::read_dir(from)? {
+                let e = e?;
+                let path = e.path();
+                if path == skip || e.file_type()?.is_symlink() {
+                    continue;
+                }
+                if e.file_type()?.is_dir() {
+                    copy(&path, &to.join(e.file_name()), skip)?;
+                } else {
+                    std::fs::copy(&path, to.join(e.file_name()))?;
+                }
+            }
+            Ok(())
+        }
+        copy(&from, &to, &skip).map_err(io("copy", &from))?;
+        project.id = new_id.to_owned();
+        project.name = new_name.to_owned();
+        project.storage = None;
+        if let Err(e) = self.save(&project) {
+            let _ = std::fs::remove_dir_all(&to);
+            return Err(e);
+        }
+        Ok(project)
+    }
+
     pub fn dist_dir(&self, id: &str) -> Result<PathBuf> {
         check_id(id, "project id")?;
         Ok(self.root.join("distributions").join(id))

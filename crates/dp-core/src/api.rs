@@ -479,6 +479,52 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: ById = params(p)?;
             Ok(to(&store.load(&q.project_id)?))
         }
+        "projects.delete" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                dist_id: String,
+                project_id: String,
+            }
+            let q: Q = params(p)?;
+            let mut dist = store.load_dist(&q.dist_id)?;
+            if !dist.servers.contains(&q.project_id) {
+                return Err(invalid(format!("server {} is not in this project", q.project_id)));
+            }
+            store.trash_project(&q.project_id)?;
+            dist.servers.retain(|s| s != &q.project_id);
+            store.save_dist(&dist)?;
+            Ok(to(&dist))
+        }
+        "projects.duplicate" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                dist_id: String,
+                project_id: String,
+                new_id: String,
+                new_name: String,
+            }
+            let q: Q = params(p)?;
+            let mut dist = store.load_dist(&q.dist_id)?;
+            if !dist.servers.contains(&q.project_id) {
+                return Err(invalid(format!("server {} is not in this project", q.project_id)));
+            }
+            let copy = store.duplicate(&q.project_id, &q.new_id, q.new_name.trim())?;
+            dist.servers.push(copy.id.clone());
+            store.save_dist(&dist)?;
+            Ok(to(&copy))
+        }
+        "dists.delete" => {
+            let q: ByDist = params(p)?;
+            let dist = store.load_dist(&q.dist_id)?;
+            // its servers go to the trash with it
+            for s in &dist.servers {
+                let _ = store.trash_project(s);
+            }
+            store.trash_dist(&dist.id)?;
+            Ok(json!({ "ok": true }))
+        }
         "projects.save" => {
             #[derive(Deserialize)]
             struct Q {
@@ -1342,6 +1388,18 @@ mod tests {
         call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
         let doc: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
         assert_eq!(doc["servers"].as_array().unwrap().len(), 1);
+
+        // duplicate a server, then move it and the whole project to the trash
+        let copy = call(&ctx, "projects.duplicate", json!({ "distId": "dot", "projectId": "survival", "newId": "survival-2", "newName": "야생 2" })).unwrap();
+        assert_eq!(copy["name"], "야생 2");
+        assert!(call(&ctx, "projects.duplicate", json!({ "distId": "dot", "projectId": "survival", "newId": "survival-2", "newName": "x" })).is_err());
+        let d = call(&ctx, "projects.delete", json!({ "distId": "dot", "projectId": "survival-2" })).unwrap();
+        assert_eq!(d["servers"], json!(["survival"]));
+        assert!(tmp.path().join("trash/servers").read_dir().unwrap().next().is_some());
+        call(&ctx, "dists.delete", json!({ "distId": "dot" })).unwrap();
+        // the project is gone; the server left out of it earlier stands on its own (migrate)
+        let list = call(&ctx, "dists.list", json!({})).unwrap();
+        assert!(list.as_array().unwrap().iter().all(|d| d["id"] != "dot"));
     }
 
     #[test]

@@ -420,6 +420,14 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
     if !project.client_managed.is_empty() {
         client.insert("managedDirectories".into(), json!(project.client_managed));
     }
+    // the server in the players' multiplayer list (Core C-4); Java clients only
+    if !project.no_server_list && client["minecraft"]["edition"] == "java" && !project.address.host.trim().is_empty() {
+        let address = match project.address.port {
+            Some(port) => format!("{}:{port}", project.address.host.trim()),
+            None => project.address.host.trim().to_owned(),
+        };
+        client.insert("serverList".into(), json!([{ "name": project.name, "address": address }]));
+    }
     let used: Vec<&str> = entries.iter().filter_map(|e| e.json["group"].as_str()).collect();
     let groups: Vec<Value> = project
         .groups
@@ -1015,6 +1023,9 @@ mod tests {
         let files = client["files"].as_array().unwrap();
         assert_eq!(files.len(), 3);
         assert_eq!(client["managedDirectories"], json!(["mods"]));
+        // the server goes into the players' multiplayer list (Core C-4)
+        assert_eq!(client["serverList"].as_array().unwrap().len(), 1);
+        assert!(client["serverList"][0]["address"].as_str().is_some_and(|a| !a.is_empty()));
         let archive = files.iter().find(|f| f["path"] == "config/dot").unwrap();
         assert_eq!(archive["type"], "archive");
         let url = archive["sources"][0]["url"].as_str().unwrap();

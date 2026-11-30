@@ -50,6 +50,9 @@ pub struct Project {
     /// (the publish folder is public and git history keeps it)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_ip_address: bool,
+    /// Do not put the server in the players' in-game multiplayer list (Core C-4 `serverList`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_server_list: bool,
     /// Server icon shown in the launcher (Core C-7)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ImageSource>,
@@ -379,6 +382,7 @@ impl Project {
             publish_dir: default_publish_dir(),
             storage: None,
             allow_ip_address: false,
+            no_server_list: false,
             icon: None,
             banners: Vec::new(),
             slide_seconds: None,

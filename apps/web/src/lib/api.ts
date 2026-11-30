@@ -111,6 +111,8 @@ export interface Project {
   publishDir: string;
   storage?: Storage;
   allowIpAddress?: boolean;
+  /** 플레이어의 멀티플레이 목록에 넣지 않음 (Core C-4) */
+  noServerList?: boolean;
   icon?: ImageSource;
   banners?: ImageSource[];
   slideSeconds?: number;

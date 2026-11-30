@@ -78,6 +78,11 @@
   </div>
 {/if}
 
+<label class="row gap" title="런처가 동기화할 때 플레이어 게임의 멀티플레이 목록 맨 위에 이 서버를 넣어요. 플레이어가 직접 넣은 서버는 그대로 둬요.">
+  <input type="checkbox" checked={!p.noServerList} onchange={(e) => edit((d) => (d.noServerList = !e.currentTarget.checked || undefined))} />
+  <span>플레이어의 멀티플레이 목록에 이 서버 넣기 (자바)</span>
+</label>
+
 <LauncherLook />
 
 <div class="section-title" title="플레이어가 런처에서 켜고 끌 수 있는 묶음이에요 (예: 쉐이더)">선택 설치 묶음</div>

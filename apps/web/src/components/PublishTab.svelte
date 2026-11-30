@@ -88,16 +88,29 @@
   const statusLabel = { new: '처음 게시', changed: '바뀜', same: '그대로', removed: '목록에서 빠짐', unknown: '비교할 이전 게시가 없음' } as const;
   const size = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)}MB` : `${Math.ceil(n / 1024)}KB`);
 
+  /** 게시하는 동안만 진행 상황을 읽는다 */
+  let progressText = $state<string | null>(null);
+
   async function publish() {
     result = null;
     uploaded = null;
     publishing = true;
+    progressText = null;
+    const timer = setInterval(async () => {
+      try {
+        progressText = (await call<{ text: string | null }>('publish.progress', {})).text;
+      } catch {
+        /* 진행 상황은 보조 정보라 못 읽어도 게시는 계속된다 */
+      }
+    }, 700);
     const r = await app.run(() =>
       call<{ ok: boolean; problems?: DistProblem[]; published?: DistPublished; uploaded?: Uploaded; changes?: ServerDiff[] }>(
         'publish.run',
         { distId: d.id },
       ),
     );
+    clearInterval(timer);
+    progressText = null;
     publishing = false;
     if (!r) return;
     if (r.ok) {
@@ -133,7 +146,9 @@
 <div class="hero glass">
   <div class="text">
     <span class="title">{d.storage ? `${d.storage.owner}/${d.storage.repo}` : '이 PC의 배포 폴더'}</span>
-    <span class="desc" title={publishDir}>서버 {d.servers.length}{status ? ` · ${status}` : ''}</span>
+    <span class="desc" title={publishDir}>
+      {#if publishing}{progressText ?? '게시 준비 중'}…{:else}서버 {d.servers.length}{status ? ` · ${status}` : ''}{/if}
+    </span>
   </div>
   <button onclick={check} disabled={app.busy}>검사</button>
   <button

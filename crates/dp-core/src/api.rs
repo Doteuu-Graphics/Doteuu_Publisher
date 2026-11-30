@@ -28,6 +28,8 @@ pub struct Ctx {
     pub modrinth: modrinth::Client,
     pub secrets: Box<dyn SecretStore>,
     pub github: Endpoints,
+    /// What the running publish is doing (shown while it runs; `publish.progress`)
+    pub progress: std::sync::Mutex<Option<String>>,
 }
 
 impl Ctx {
@@ -37,6 +39,7 @@ impl Ctx {
             modrinth: modrinth::Client::default(),
             secrets: Box::new(OsSecrets::new(test.as_deref())),
             github: Endpoints::default(),
+            progress: std::sync::Mutex::new(None),
             store,
         }
     }
@@ -79,6 +82,14 @@ struct ByDist {
 
 /// Publishes a project (all its servers) and uploads it when it has a repository
 fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
+    struct Clear<'a>(&'a Ctx);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            *self.0.progress.lock().expect("progress lock") = None;
+        }
+    }
+    let _clear = Clear(ctx);
+    let step = |text: &str| *ctx.progress.lock().expect("progress lock") = Some(text.to_owned());
     let dist = ctx.store.load_dist(dist_id)?;
     let out = ctx.store.dist_publish_dir(&dist)?;
     let gh = match &dist.storage {
@@ -87,8 +98,10 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
     };
     // keep what the repository has: start from the hosted distribution.json
     if let (Some(gh), Some(storage)) = (&gh, &dist.storage) {
+        step("저장소의 지금 내용 받는 중");
         crate::hosting::pull(gh, storage, &out)?;
     }
+    step("배포 폴더 만드는 중");
     let before = crate::diff::snapshot(&out);
     match export::publish_dist(&ctx.store, &dist) {
         Ok(r) => {
@@ -101,7 +114,7 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
                     &r.files(),
                     &r.updated_at,
                     &crate::hosting::backup_files(&ctx.store, &dist)?,
-                    &|_| {},
+                    &step,
                 )?),
                 _ => None,
             };
@@ -534,6 +547,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 .collect();
             Ok(json!(list))
         }
+        "publish.progress" => Ok(json!({ "text": *ctx.progress.lock().expect("progress lock") })),
         "publish.preview" => {
             let q: ByDist = params(p)?;
             let dist = store.load_dist(&q.dist_id)?;
@@ -1309,6 +1323,8 @@ mod tests {
 
         // one distribution.json with both servers, in project order
         let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        // the progress line is only there while a publish runs
+        assert_eq!(call(&ctx, "publish.progress", json!({})).unwrap()["text"], Value::Null);
         assert_eq!(r["ok"], true, "{r}");
         let dist = ctx.store.load_dist("dot").unwrap();
         let out = ctx.store.dist_publish_dir(&dist).unwrap();

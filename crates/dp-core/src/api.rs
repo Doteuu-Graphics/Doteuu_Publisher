@@ -443,74 +443,82 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 .collect();
             Ok(json!(list))
         }
+        "modrinth.browse" => {
+            let q: modrinth::Browse = params(p)?;
+            Ok(ctx.modrinth.browse(&q)?)
+        }
+        "modrinth.tags" => {
+            #[derive(Deserialize)]
+            struct Q {
+                kind: String,
+            }
+            let q: Q = params(p)?;
+            Ok(ctx.modrinth.tags(&q.kind)?)
+        }
+        "modrinth.page" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                modrinth_id: String,
+            }
+            let q: Q = params(p)?;
+            Ok(ctx.modrinth.project_page(&q.modrinth_id)?)
+        }
+        "modrinth.versionList" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                modrinth_id: String,
+                #[serde(default)]
+                loaders: Vec<String>,
+                #[serde(default)]
+                game_versions: Vec<String>,
+            }
+            let q: Q = params(p)?;
+            Ok(ctx.modrinth.version_list(&q.modrinth_id, &q.loaders, &q.game_versions)?)
+        }
+        "modrinth.projects" => {
+            #[derive(Deserialize)]
+            struct Q {
+                ids: Vec<String>,
+            }
+            let q: Q = params(p)?;
+            let list = ctx.modrinth.projects(&q.ids)?;
+            Ok(json!(list
+                .iter()
+                .map(|m| json!({ "id": m.id, "slug": m.slug, "title": m.title, "projectType": m.project_type, "iconUrl": m.icon_url }))
+                .collect::<Vec<_>>()))
+        }
         "items.addModrinth" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Q {
                 project_id: String,
                 modrinth_id: String,
+                /// The version the admin picked on the project page (used where it fits)
+                #[serde(default)]
+                version_id: Option<String>,
                 #[serde(default = "yes")]
                 with_dependencies: bool,
+                /// Add even though it conflicts with something already in the project
+                #[serde(default)]
+                confirm: bool,
             }
             fn yes() -> bool {
                 true
             }
             let q: Q = params(p)?;
             let mut project = store.load(&q.project_id)?;
-            let mut added = Vec::new();
-            let mut skipped = Vec::new();
-            let mut queue = vec![(q.modrinth_id.clone(), true)];
-            let mut seen = std::collections::HashSet::new();
-            while let Some((id, first)) = queue.pop() {
-                if !seen.insert(id.clone()) || seen.len() > 30 {
-                    continue;
-                }
-                let mp = match ctx.modrinth.project(&id) {
-                    Ok(mp) => mp,
-                    Err(e) if first => return Err(e),
-                    Err(e) => {
-                        skipped.push(json!({ "name": id, "reason": e.to_string() }));
-                        continue;
-                    }
-                };
-                let item_id = format!("modrinth:{}", mp.id);
-                if project.items.iter().any(|i| i.id == item_id) {
-                    if first {
-                        return Err(invalid(format!("{}은(는) 이미 들어 있어요.", mp.title)));
-                    }
-                    continue;
-                }
-                let versions = ctx.modrinth.versions(&mp.id, &project.minecraft)?;
-                let plan = match classify::plan(&project, &mp, &versions) {
-                    Ok(plan) => plan,
-                    Err(e) if first => return Err(e),
-                    Err(e) => {
-                        skipped.push(json!({ "name": mp.title, "reason": e.to_string() }));
-                        continue;
-                    }
-                };
-                if let Some(g) = plan.new_group.clone() {
-                    project.groups.push(g);
-                }
-                if q.with_dependencies {
-                    queue.extend(plan.required.iter().map(|d| (d.clone(), false)));
-                }
-                added.push(json!({ "name": mp.title, "notes": plan.notes, "dependency": !first }));
-                project.items.push(Item {
-                    id: item_id,
-                    name: mp.title.clone(),
-                    source: ItemSource::Modrinth {
-                        project_id: mp.id.clone(),
-                        slug: mp.slug.clone(),
-                        project_type: mp.project_type.clone(),
-                        license: mp.license.as_ref().map(|l| l.id.clone()),
-                    },
-                    placements: plan.placements,
-                    notes: plan.notes,
-                });
+            let out = add_modrinth(ctx, &mut project, &q.modrinth_id, q.version_id, q.with_dependencies)?;
+            if !out.conflicts.is_empty() && !q.confirm {
+                // nothing saved: the screen asks first
+                return Ok(json!({ "needsConfirm": true, "conflicts": out.conflicts }));
             }
             store.save(&project)?;
-            Ok(json!({ "project": project, "added": added, "skipped": skipped }))
+            Ok(json!({
+                "project": project, "added": out.added, "skipped": out.skipped,
+                "optional": out.optional, "conflicts": out.conflicts,
+            }))
         }
         "items.setVersion" => {
             #[derive(Deserialize)]
@@ -524,39 +532,104 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: Q = params(p)?;
             let mut project = store.load(&q.project_id)?;
             let v = ctx.modrinth.version(&q.version_id)?;
-            let snapshot = project.clone();
-            let item = project
-                .items
-                .iter_mut()
-                .find(|i| i.id == q.item_id)
-                .ok_or_else(|| Error::NotFound(q.item_id.clone()))?;
-            let ItemSource::Modrinth {
-                project_id,
-                project_type,
-                ..
-            } = &item.source
-            else {
-                return Err(invalid("not a Modrinth item"));
-            };
-            if v.project_id != *project_id {
-                return Err(invalid("that version belongs to another project"));
-            }
-            let fresh = classify::placement_for(&snapshot, project_type, &q.target, &v)
-                .ok_or_else(|| invalid("that version has no file"))?;
-            match item.placements.iter_mut().find(|pl| pl.target == q.target) {
-                Some(pl) => {
-                    // keep the admin's folder, sync and group; replace the file name
-                    let folder = pl.path.rsplit_once('/').map(|(d, _)| d.to_owned());
-                    pl.path = match (folder, &fresh.file) {
-                        (Some(d), Some(f)) => format!("{d}/{}", f.filename),
-                        _ => fresh.path.clone(),
-                    };
-                    pl.file = fresh.file;
+            let out = set_version(ctx, &mut project, &q.item_id, &q.target, &v)?;
+            store.save(&project)?;
+            Ok(json!({ "project": project, "added": out.added, "skipped": out.skipped, "conflicts": out.conflicts }))
+        }
+        "compat.check" => {
+            let q: ById = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            // projects saved before the check: fetch what their files support, once
+            let missing = crate::compat::needs_metadata(&project);
+            let mut offline = false;
+            if !missing.is_empty() {
+                match missing.chunks(100).map(|ids| ctx.modrinth.versions_by_id(ids)).collect::<Result<Vec<_>>>() {
+                    Ok(lists) => {
+                        let all: Vec<_> = lists.into_iter().flatten().collect();
+                        if crate::compat::fill_metadata(&mut project, &all) {
+                            store.save(&project)?;
+                        }
+                    }
+                    Err(_) => offline = true,
                 }
-                None => item.placements.push(fresh),
+            }
+            let issues = crate::compat::check(&project);
+            Ok(json!({ "project": project, "issues": issues, "offline": offline }))
+        }
+        "compat.fix" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                fixes: Vec<crate::compat::Fix>,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            let mut added = Vec::new();
+            let mut problems = Vec::new();
+            for fix in q.fixes {
+                match fix {
+                    crate::compat::Fix::AddDependency { project_id, version_id } => {
+                        if project.items.iter().any(|i| i.id == format!("modrinth:{project_id}")) {
+                            continue;
+                        }
+                        match add_modrinth(ctx, &mut project, &project_id, version_id, true) {
+                            Ok(out) => {
+                                added.extend(out.added);
+                                problems.extend(out.skipped);
+                            }
+                            Err(e) => problems.push(json!({ "name": project_id, "reason": e.to_string() })),
+                        }
+                    }
+                    crate::compat::Fix::Compatible { item_id, target } => {
+                        match compatible_version(ctx, &project, &item_id, &target) {
+                            Ok(v) => {
+                                let out = set_version(ctx, &mut project, &item_id, &target, &v)?;
+                                added.extend(out.added);
+                            }
+                            Err(e) => problems.push(json!({ "name": item_id, "reason": e.to_string() })),
+                        }
+                    }
+                    crate::compat::Fix::Remove { item_id } => project.items.retain(|i| i.id != item_id),
+                }
             }
             store.save(&project)?;
-            Ok(to(&project))
+            let issues = crate::compat::check(&project);
+            Ok(json!({ "project": project, "added": added, "problems": problems, "issues": issues }))
+        }
+        "items.checkUpdates" => {
+            let q: ById = params(p)?;
+            let project = store.load(&q.project_id)?;
+            Ok(json!(check_updates(ctx, &project)?))
+        }
+        "items.applyUpdates" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct One {
+                item_id: String,
+                target: String,
+                version_id: String,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                updates: Vec<One>,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            let ids: Vec<String> = q.updates.iter().map(|u| u.version_id.clone()).collect();
+            let versions = ctx.modrinth.versions_by_id(&ids)?;
+            let mut added = Vec::new();
+            let mut conflicts = Vec::new();
+            for u in &q.updates {
+                let Some(v) = versions.iter().find(|v| v.id == u.version_id) else { continue };
+                let out = set_version(ctx, &mut project, &u.item_id, &u.target, v)?;
+                added.extend(out.added);
+                conflicts.extend(out.conflicts);
+            }
+            store.save(&project)?;
+            Ok(json!({ "project": project, "added": added, "conflicts": conflicts }))
         }
         "items.addLocal" => {
             #[derive(Deserialize)]
@@ -745,6 +818,238 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
         }
         other => Err(invalid(format!("unknown method {other}"))),
     }
+}
+
+/// What adding a Modrinth project did
+#[derive(Default)]
+struct Added {
+    added: Vec<Value>,
+    skipped: Vec<Value>,
+    /// Optional dependencies not in the project yet: { id, title }
+    optional: Vec<Value>,
+    /// { name, with }: pairs that refuse to run together
+    conflicts: Vec<Value>,
+}
+
+/// Uses `pinned` on every destination its loaders fit (the admin's pick, or a dependency's
+/// pinned version), when it supports the project's game version
+fn pin_where_fits(project: &Project, project_type: &str, plan: &mut classify::Plan, pinned: &modrinth::Version) {
+    if !pinned.game_versions.contains(&project.minecraft) {
+        return;
+    }
+    let pack = project_type == "resourcepack" || project_type == "shader";
+    for pl in &mut plan.placements {
+        let fits = pack
+            || loaders_for(project, &pl.target)
+                .is_some_and(|l| pinned.loaders.iter().any(|x| l.contains(&x.as_str())));
+        if fits && let Some(fresh) = classify::placement_for(project, project_type, &pl.target, pinned) {
+            pl.path = fresh.path;
+            pl.file = fresh.file;
+        }
+    }
+}
+
+/// Adds a Modrinth project and (when asked) its required dependencies, with the versions they
+/// pin where those fit. Conflicts with items already in the project are reported, not refused.
+fn add_modrinth(ctx: &Ctx, project: &mut Project, root: &str, root_version: Option<String>, with_deps: bool) -> Result<Added> {
+    let mut out = Added::default();
+    let mut queue = vec![(root.to_owned(), root_version, true)];
+    let mut seen = std::collections::HashSet::new();
+    let mut optional = Vec::new();
+    while let Some((id, pinned, first)) = queue.pop() {
+        if !seen.insert(id.clone()) || seen.len() > 30 {
+            continue;
+        }
+        let mp = match ctx.modrinth.project(&id) {
+            Ok(mp) => mp,
+            Err(e) if first => return Err(e),
+            Err(e) => {
+                out.skipped.push(json!({ "name": id, "reason": e.to_string() }));
+                continue;
+            }
+        };
+        let item_id = format!("modrinth:{}", mp.id);
+        if project.items.iter().any(|i| i.id == item_id) {
+            if first {
+                return Err(invalid(format!("{}은(는) 이미 들어 있어요.", mp.title)));
+            }
+            continue;
+        }
+        // a dependency whose versions cannot be read is skipped, not the whole add
+        let versions = match ctx.modrinth.versions(&mp.id, &project.minecraft) {
+            Ok(v) => v,
+            Err(e) if first => return Err(e),
+            Err(e) => {
+                out.skipped.push(json!({ "name": mp.title, "reason": e.to_string() }));
+                continue;
+            }
+        };
+        let mut plan = match classify::plan(project, &mp, &versions) {
+            Ok(plan) => plan,
+            Err(e) if first => return Err(e),
+            Err(e) => {
+                out.skipped.push(json!({ "name": mp.title, "reason": e.to_string() }));
+                continue;
+            }
+        };
+        if let Some(vid) = &pinned {
+            let pinned_version = versions.iter().find(|v| v.id == *vid).cloned().or_else(|| ctx.modrinth.version(vid).ok());
+            if let Some(v) = pinned_version {
+                pin_where_fits(project, &mp.project_type, &mut plan, &v);
+            }
+        }
+        // what refuses to run with what is already there (both directions)
+        for other in &project.items {
+            let ItemSource::Modrinth { project_id: other_id, .. } = &other.source else { continue };
+            let they_refuse = other.placements.iter().filter_map(|p| p.file.as_ref()).any(|f| {
+                f.dependencies.iter().any(|d| d.kind == "incompatible" && d.project_id.as_deref() == Some(mp.id.as_str()))
+            });
+            if plan.incompatible.contains(other_id) || they_refuse {
+                out.conflicts.push(json!({ "name": mp.title, "with": other.name }));
+            }
+        }
+        if let Some(g) = plan.new_group.clone() {
+            project.groups.push(g);
+        }
+        if with_deps {
+            queue.extend(plan.required.iter().map(|(d, v)| (d.clone(), v.clone(), false)));
+        }
+        optional.extend(plan.optional.iter().cloned());
+        out.added.push(json!({ "name": mp.title, "notes": plan.notes, "dependency": !first }));
+        project.items.push(Item {
+            id: item_id,
+            name: mp.title.clone(),
+            source: ItemSource::Modrinth {
+                project_id: mp.id.clone(),
+                slug: mp.slug.clone(),
+                project_type: mp.project_type.clone(),
+                license: mp.license.as_ref().map(|l| l.id.clone()),
+            },
+            placements: plan.placements,
+            notes: plan.notes,
+        });
+    }
+    // optional dependencies worth offering: not in the project yet
+    optional.sort();
+    optional.dedup();
+    optional.retain(|id| !project.items.iter().any(|i| i.id == format!("modrinth:{id}")));
+    if !optional.is_empty()
+        && let Ok(list) = ctx.modrinth.projects(&optional)
+    {
+        out.optional = list.iter().map(|m| json!({ "id": m.id, "title": m.title, "iconUrl": m.icon_url })).collect();
+    }
+    Ok(out)
+}
+
+/// Puts version `v` on one destination of an item, then adds the required dependencies the new
+/// version brings and reports conflicts it has with the project
+fn set_version(ctx: &Ctx, project: &mut Project, item_id: &str, target: &str, v: &modrinth::Version) -> Result<Added> {
+    let snapshot = project.clone();
+    let item = project
+        .items
+        .iter_mut()
+        .find(|i| i.id == item_id)
+        .ok_or_else(|| Error::NotFound(item_id.to_owned()))?;
+    let ItemSource::Modrinth { project_id, project_type, .. } = &item.source else {
+        return Err(invalid("not a Modrinth item"));
+    };
+    if v.project_id != *project_id {
+        return Err(invalid("that version belongs to another project"));
+    }
+    let own_id = project_id.clone();
+    let fresh = classify::placement_for(&snapshot, project_type, target, v).ok_or_else(|| invalid("that version has no file"))?;
+    match item.placements.iter_mut().find(|pl| pl.target == target) {
+        Some(pl) => {
+            // keep the admin's folder, sync and group; replace the file name
+            let folder = pl.path.rsplit_once('/').map(|(d, _)| d.to_owned());
+            pl.path = match (folder, &fresh.file) {
+                (Some(d), Some(f)) => format!("{d}/{}", f.filename),
+                _ => fresh.path.clone(),
+            };
+            pl.file = fresh.file;
+        }
+        None => item.placements.push(fresh),
+    }
+    let mut out = Added::default();
+    for d in &v.dependencies {
+        let Some(dep) = d.project_id.as_deref() else { continue };
+        if dep == own_id {
+            continue;
+        }
+        let present = project.items.iter().find(|i| i.id == format!("modrinth:{dep}"));
+        match (d.dependency_type.as_str(), present) {
+            ("required", None) => match add_modrinth(ctx, project, dep, d.version_id.clone(), true) {
+                Ok(more) => {
+                    out.added.extend(more.added);
+                    out.skipped.extend(more.skipped);
+                }
+                Err(e) => out.skipped.push(json!({ "name": dep, "reason": e.to_string() })),
+            },
+            ("incompatible", Some(other)) => {
+                let name = project.items.iter().find(|i| i.id == item_id).map(|i| i.name.clone()).unwrap_or_default();
+                out.conflicts.push(json!({ "name": name, "with": other.name }));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The newest version of an item that fits a destination (game version and loader)
+fn compatible_version(ctx: &Ctx, project: &Project, item_id: &str, target: &str) -> Result<modrinth::Version> {
+    let item = project.items.iter().find(|i| i.id == item_id).ok_or_else(|| Error::NotFound(item_id.to_owned()))?;
+    let ItemSource::Modrinth { project_id, project_type, .. } = &item.source else {
+        return Err(invalid("not a Modrinth item"));
+    };
+    let versions = ctx.modrinth.versions(project_id, &project.minecraft)?;
+    let pack = project_type == "resourcepack" || project_type == "shader";
+    let loaders = if pack { Some(Vec::new()) } else { loaders_for(project, target) };
+    let loaders = loaders.ok_or_else(|| invalid("이 서버에는 넣을 수 없어요"))?;
+    classify::best(&versions, &loaders)
+        .cloned()
+        .ok_or_else(|| invalid(format!("{}: 게임 {}에 맞는 판이 없어요", item.name, project.minecraft)))
+}
+
+/// Newer versions of the Modrinth files in the project, one request per kind of destination
+fn check_updates(ctx: &Ctx, project: &Project) -> Result<Vec<Value>> {
+    // group the files by the loaders their destination runs
+    let mut groups: std::collections::BTreeMap<Vec<String>, Vec<(&Item, &Placement)>> = Default::default();
+    for item in &project.items {
+        let ItemSource::Modrinth { project_type, .. } = &item.source else { continue };
+        let pack = project_type == "resourcepack" || project_type == "shader";
+        for pl in &item.placements {
+            if pl.file.is_none() {
+                continue;
+            }
+            let loaders: Vec<String> = if pack {
+                Vec::new()
+            } else {
+                match loaders_for(project, &pl.target) {
+                    Some(l) => l.iter().map(|s| (*s).to_owned()).collect(),
+                    None => continue,
+                }
+            };
+            groups.entry(loaders).or_default().push((item, pl));
+        }
+    }
+    let mut out = Vec::new();
+    for (loaders, list) in groups {
+        let hashes: Vec<String> = list.iter().filter_map(|(_, pl)| pl.file.as_ref().map(|f| f.sha512.clone())).collect();
+        let latest = ctx.modrinth.latest(&hashes, &loaders, std::slice::from_ref(&project.minecraft))?;
+        for (item, pl) in list {
+            let Some(file) = &pl.file else { continue };
+            let Some(v) = latest.get(&file.sha512) else { continue };
+            // only newer and only releases when the current one is a release
+            if v.id == file.version_id || (file.version_type == "release" && v.version_type != "release") {
+                continue;
+            }
+            out.push(json!({
+                "itemId": item.id, "name": item.name, "target": pl.target,
+                "from": file.version_number, "to": { "id": v.id, "versionNumber": v.version_number, "versionType": v.version_type, "datePublished": v.date_published },
+            }));
+        }
+    }
+    Ok(out)
 }
 
 fn to<T: serde::Serialize>(v: &T) -> Value {

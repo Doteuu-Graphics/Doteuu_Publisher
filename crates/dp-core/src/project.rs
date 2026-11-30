@@ -259,6 +259,27 @@ pub struct RemoteFile {
     pub sha512: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha1: String,
+    /// Game versions this file says it supports. Empty in projects saved before the
+    /// compatibility check: `compat.check` fills it from Modrinth.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_versions: Vec<String>,
+    /// `release`, `beta` or `alpha`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version_type: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<FileDependency>,
+}
+
+/// One dependency of a Modrinth version (`required`, `optional`, `incompatible`, `embedded`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDependency {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// A dependency pinned to one version of its project
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
+    pub kind: String,
 }
 
 /// What "new project" asks for

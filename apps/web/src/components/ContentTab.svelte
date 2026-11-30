@@ -1,52 +1,109 @@
 <script lang="ts">
-  import { call, CLIENT, formatSize, openUrl, targetName, type Item, type Project, type SearchHit, type VersionChoice } from '../lib/api';
+  import { call, CLIENT, formatSize, openUrl, targetName, type Item, type Project, type VersionChoice } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import ModrinthBrowser from './ModrinthBrowser.svelte';
 
   const p = $derived(app.current!);
 
-  // ---- 검색 ----
-  type Kind = 'mod' | 'plugin' | 'resourcepack' | 'shader';
-  const KINDS: { id: Kind; label: string }[] = [
-    { id: 'mod', label: '모드' },
-    { id: 'plugin', label: '플러그인' },
-    { id: 'resourcepack', label: '리소스팩' },
-    { id: 'shader', label: '쉐이더' },
-  ];
-  let kind = $state<Kind>('mod');
-  let query = $state('');
-  let hits = $state<SearchHit[]>([]);
-  let total = $state(0);
-  let searched = $state(false);
+  let browsing = $state(false);
   let messages = $state<{ tone: 'ok' | 'warn'; text: string }[]>([]);
 
-  async function search() {
-    const r = await app.run(() =>
-      call<{ hits: SearchHit[]; total_hits: number }>('modrinth.search', { projectId: p.id, query, kind }),
-    );
-    if (r) {
-      hits = r.hits;
-      total = r.total_hits;
-      searched = true;
-    }
-  }
-
-  const inProject = (id: string) => p.items.some((i) => i.source.provider === 'modrinth' && i.source.projectId === id);
-
-  interface AddResult {
+  interface Changed {
     project: Project;
-    added: { name: string; notes: string[]; dependency: boolean }[];
-    skipped: { name: string; reason: string }[];
+    added?: { name: string; dependency: boolean }[];
+    skipped?: { name: string; reason: string }[];
+    conflicts?: { name: string; with: string }[];
+    problems?: { name: string; reason: string }[];
   }
-
-  async function add(hit: SearchHit) {
-    messages = [];
-    const r = await app.run(() => call<AddResult>('items.addModrinth', { projectId: p.id, modrinthId: hit.project_id }));
+  /** 고친 결과를 화면에 반영하고, 함께 들어간 것·경고를 알린다 */
+  function changed(r: Changed | undefined) {
     if (!r) return;
     app.replace(r.project);
-    const names = r.added.map((a) => a.name + (a.dependency ? '(필요해서 함께)' : ''));
-    if (names.length) messages.push({ tone: 'ok', text: `${names.join(', ')}을(를) 넣었어요.` });
-    for (const s of r.skipped) messages.push({ tone: 'warn', text: `${s.name}: ${s.reason}` });
+    messages = [];
+    const names = (r.added ?? []).map((a) => a.name);
+    if (names.length) messages.push({ tone: 'ok', text: `필요해서 함께 넣었어요: ${names.join(', ')}` });
+    for (const s of [...(r.skipped ?? []), ...(r.problems ?? [])]) messages.push({ tone: 'warn', text: `${s.name}: ${s.reason}` });
+    for (const c of r.conflicts ?? []) messages.push({ tone: 'warn', text: `${c.name}은(는) ${c.with}와(과) 함께 쓸 수 없다고 해요.` });
+    check();
   }
+
+  // ---- 검사: 의존성·게임 버전·로더·충돌 ----
+  type Fix =
+    | { kind: 'addDependency'; projectId: string; versionId?: string }
+    | { kind: 'compatible'; itemId: string; target: string }
+    | { kind: 'remove'; itemId: string };
+  interface Issue {
+    level: 'error' | 'warn';
+    itemId: string;
+    itemName: string;
+    target?: string;
+    message: string;
+    other?: string;
+    fix?: Fix;
+  }
+  let issues = $state<Issue[]>([]);
+  let otherNames = $state<Record<string, string>>({});
+  let checking = $state(false);
+  let showIssues = $state(true);
+
+  async function check() {
+    checking = true;
+    try {
+      const r = await call<{ project: Project; issues: Issue[]; offline: boolean }>('compat.check', { projectId: p.id });
+      issues = r.issues;
+      if (JSON.stringify(r.project) !== JSON.stringify($state.snapshot(p))) app.replace(r.project);
+      const unknown = [...new Set(r.issues.map((i) => i.other).filter((x): x is string => !!x && !otherNames[x]))];
+      if (unknown.length) {
+        const list = await call<{ id: string; title: string }[]>('modrinth.projects', { ids: unknown });
+        otherNames = { ...otherNames, ...Object.fromEntries(list.map((x) => [x.id, x.title])) };
+      }
+    } catch {
+      // 인터넷이 없어도 목록은 그대로 쓴다
+    } finally {
+      checking = false;
+    }
+  }
+  $effect(() => {
+    void p.id;
+    void p.minecraft;
+    check();
+  });
+
+  async function fix(fixes: Fix[]) {
+    changed(await app.run(() => call<Changed>('compat.fix', { projectId: p.id, fixes })));
+  }
+  const fixLabel = (f: Fix) => (f.kind === 'addDependency' ? '넣기' : f.kind === 'compatible' ? '맞는 판으로' : '빼기');
+  const issueText = (i: Issue) =>
+    i.other && i.message.includes('빠졌어요') ? `${otherNames[i.other] ?? i.other}이(가) 필요해요` : i.message;
+  const errors = $derived(issues.filter((i) => i.level === 'error'));
+  const fixable = $derived(issues.filter((i) => i.fix && i.fix.kind !== 'remove').map((i) => i.fix!));
+
+  // ---- 업데이트 ----
+  interface Update {
+    itemId: string;
+    name: string;
+    target: string;
+    from: string;
+    to: { id: string; versionNumber: string; versionType: string };
+  }
+  let updates = $state<Update[] | null>(null);
+  async function checkUpdates() {
+    const r = await app.run(() => call<Update[]>('items.checkUpdates', { projectId: p.id }));
+    if (r) updates = r;
+  }
+  async function applyUpdates(list: Update[]) {
+    const r = await app.run(() =>
+      call<Changed>('items.applyUpdates', {
+        projectId: p.id,
+        updates: list.map((u) => ({ itemId: u.itemId, target: u.target, versionId: u.to.id })),
+      }),
+    );
+    if (r) {
+      changed(r);
+      updates = (updates ?? []).filter((u) => !list.includes(u));
+    }
+  }
+  const updatesOf = (item: Item) => (updates ?? []).filter((u) => u.itemId === item.id);
 
   // ---- 펼치기 ----
   let open = $state<string | null>(null);
@@ -79,11 +136,12 @@
     if (!picking) return;
     const { item, target } = picking;
     const r = await app.run(() =>
-      call<Project>('items.setVersion', { projectId: p.id, itemId: item, target, versionId: v.id }),
+      call<Changed>('items.setVersion', { projectId: p.id, itemId: item, target, versionId: v.id }),
     );
     if (r) {
-      app.replace(r);
+      changed(r);
       picking = null;
+      updates = updates?.filter((u) => !(u.itemId === item && u.target === target)) ?? null;
     }
   }
 
@@ -108,7 +166,10 @@
 
   async function removeItem(item: Item) {
     const r = await app.run(() => call<Project>('items.remove', { projectId: p.id, itemId: item.id }));
-    if (r) app.replace(r);
+    if (r) {
+      app.replace(r);
+      check();
+    }
   }
 
   const modrinthItems = $derived(p.items.filter((i) => i.source.provider === 'modrinth'));
@@ -147,44 +208,60 @@
   </div>
 {/snippet}
 
-<div class="searchbar glass">
-  <div class="kinds">
-    {#each KINDS as k}
-      <button class="kind" class:active={kind === k.id} onclick={() => (kind = k.id)}>{k.label}</button>
-    {/each}
-  </div>
-  <input
-    class="grow"
-    bind:value={query}
-    placeholder="Modrinth에서 찾기"
-    title={`${p.minecraft}${p.loader ? ` · ${p.loader.type}` : ''}에 맞는 것만 보여요. 넣으면 클라이언트·서버 중 들어갈 곳을 자동으로 정해요.`}
-    onkeydown={(e) => e.key === 'Enter' && search()}
-  />
-  <button class="primary" onclick={search} disabled={app.busy}>찾기</button>
+{#if browsing}
+  <ModrinthBrowser onclose={() => {
+    browsing = false;
+    check();
+  }} />
+{:else}
+<div class="toolbar">
+  <button class="primary" onclick={() => (browsing = true)}>Modrinth에서 찾아 넣기</button>
+  <span class="grow"></span>
+  <button class="ghost" onclick={checkUpdates} disabled={app.busy}>업데이트 확인</button>
+  <button class="ghost" onclick={check} disabled={checking}>{checking ? '검사 중…' : '다시 검사'}</button>
 </div>
 
 {#each messages as m}<div class="note {m.tone} msg">{m.text}</div>{/each}
 
-{#if searched}
+{#if issues.length}
   <div class="section-title">
-    <span class="grow">검색 결과</span>
-    {#if total > hits.length}<span>{hits.length} / {total.toLocaleString()}</span>{/if}
-    <button class="ghost" onclick={() => (searched = false)}>닫기</button>
+    <span class="grow">검사 <span class="count">{errors.length ? `문제 ${errors.length}` : ''}{errors.length && issues.length > errors.length ? ' · ' : ''}{issues.length > errors.length ? `확인 ${issues.length - errors.length}` : ''}</span></span>
+    {#if fixable.length > 1}<button class="ghost" onclick={() => fix(fixable)} disabled={app.busy}>고칠 수 있는 것 모두 고치기</button>{/if}
+    <button class="ghost" onclick={() => (showIssues = !showIssues)}>{showIssues ? '접기' : '펼치기'}</button>
+  </div>
+  {#if showIssues}
+    <div class="rows">
+      {#each issues as i (i.itemId + i.message + (i.other ?? '') + (i.target ?? ''))}
+        <div class="item-row issue">
+          <span class="chip" class:danger={i.level === 'error'} class:warn={i.level === 'warn'}>{i.level === 'error' ? '문제' : '확인'}</span>
+          <div class="text">
+            <span class="title">{i.itemName}{i.target ? ` · ${targetName(p, i.target)}` : ''}</span>
+            <span class="desc">{issueText(i)}</span>
+          </div>
+          {#if i.fix}<button class:primary={i.level === 'error'} onclick={() => fix([i.fix!])} disabled={app.busy}>{fixLabel(i.fix)}</button>{/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+{/if}
+
+{#if updates}
+  <div class="section-title">
+    <span class="grow">업데이트 <span class="count">{updates.length}</span></span>
+    {#if updates.length > 1}<button class="ghost" onclick={() => applyUpdates(updates!)} disabled={app.busy}>모두 업데이트</button>{/if}
+    <button class="ghost" onclick={() => (updates = null)}>닫기</button>
   </div>
   <div class="rows">
-    {#each hits as h (h.project_id)}
+    {#each updates as u (u.itemId + u.target)}
       <div class="item-row">
-        {#if h.icon_url}<img class="icon" src={h.icon_url} alt="" />{:else}<div class="icon"></div>{/if}
         <div class="text">
-          <span class="title">{h.title}</span>
-          <span class="desc">{h.description}</span>
+          <span class="title">{u.name} · {targetName(p, u.target)}</span>
+          <span class="desc mono">{u.from} → {u.to.versionNumber}{u.to.versionType !== 'release' ? ` (${u.to.versionType})` : ''}</span>
         </div>
-        <button class:primary={!inProject(h.project_id)} onclick={() => add(h)} disabled={app.busy || inProject(h.project_id)}>
-          {inProject(h.project_id) ? '들어 있음' : '넣기'}
-        </button>
+        <button class="primary" onclick={() => applyUpdates([u])} disabled={app.busy}>업데이트</button>
       </div>
     {:else}
-      <div class="empty">찾은 것이 없어요.</div>
+      <div class="empty">모두 최신이에요.</div>
     {/each}
   </div>
 {/if}
@@ -200,6 +277,7 @@
           <span class="desc">{where(item)}</span>
         </div>
         {#if notes.length}<span class="chip warn" title={notes.join('\n')}>주의 {notes.length}</span>{/if}
+        {#if updatesOf(item).length}<span class="chip accent" title="업데이트가 있어요">{updatesOf(item)[0].from} → {updatesOf(item)[0].to.versionNumber}</span>{/if}
         <span class="mono muted ver-sum">{version(item)}</span>
         <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6" /></svg>
       </div>
@@ -246,19 +324,17 @@
     <div class="empty">아직 아무것도 없어요. 위에서 찾아 넣으세요.</div>
   {/each}
 </div>
+{/if}
 
 <style>
-  .searchbar {
+  .toolbar {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px;
-    border-radius: 16px;
   }
-  .searchbar input {
-    background: transparent;
-    border-color: transparent;
-    box-shadow: none;
+  .issue .chip {
+    width: 42px;
+    justify-content: center;
   }
   .kinds {
     display: flex;

@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::error::{Result, invalid};
 use crate::modrinth::{ModProject, Version};
-use crate::project::{CLIENT, Group, Placement, Project, RemoteFile, SoftwareName, SyncPolicy};
+use crate::project::{CLIENT, FileDependency, Group, Placement, Project, RemoteFile, SoftwareName, SyncPolicy};
 
 /// Loaders whose files run on Paper-family servers
 pub const PAPER_LOADERS: &[&str] = &["paper", "purpur", "bukkit", "spigot"];
@@ -20,8 +20,12 @@ pub const SHADER_GROUP: &str = "shaders";
 pub struct Plan {
     pub placements: Vec<Placement>,
     pub notes: Vec<String>,
-    /// Required dependencies (Modrinth project ids) of the chosen versions
-    pub required: Vec<String>,
+    /// Required dependencies of the chosen versions: (project id, pinned version id)
+    pub required: Vec<(String, Option<String>)>,
+    /// Optional dependencies (project ids): offered, not added
+    pub optional: Vec<String>,
+    /// Projects the chosen versions cannot run with
+    pub incompatible: Vec<String>,
     /// A group the placements use that the project does not have yet
     pub new_group: Option<Group>,
 }
@@ -85,6 +89,17 @@ pub fn remote_file(v: &Version) -> Option<RemoteFile> {
         size: f.size,
         sha512: f.hashes.sha512.clone(),
         sha1: f.hashes.sha1.clone(),
+        game_versions: v.game_versions.clone(),
+        version_type: v.version_type.clone(),
+        dependencies: v
+            .dependencies
+            .iter()
+            .map(|d| FileDependency {
+                project_id: d.project_id.clone(),
+                version_id: d.version_id.clone(),
+                kind: d.dependency_type.clone(),
+            })
+            .collect(),
     })
 }
 
@@ -131,6 +146,8 @@ pub fn plan(project: &Project, modrinth: &ModProject, versions: &[Version]) -> R
         placements: Vec::new(),
         notes: Vec::new(),
         required: Vec::new(),
+        optional: Vec::new(),
+        incompatible: Vec::new(),
         new_group: None,
     };
     let mut chosen: Vec<&Version> = Vec::new();
@@ -280,12 +297,17 @@ pub fn plan(project: &Project, modrinth: &ModProject, versions: &[Version]) -> R
             ));
         }
         for d in &v.dependencies {
-            if d.dependency_type == "required"
-                && let Some(id) = &d.project_id
-                && *id != modrinth.id
-                && !out.required.contains(id)
-            {
-                out.required.push(id.clone());
+            let Some(id) = &d.project_id else { continue };
+            if *id == modrinth.id {
+                continue;
+            }
+            match d.dependency_type.as_str() {
+                "required" if !out.required.iter().any(|(r, _)| r == id) => {
+                    out.required.push((id.clone(), d.version_id.clone()));
+                }
+                "optional" if !out.optional.contains(id) => out.optional.push(id.clone()),
+                "incompatible" if !out.incompatible.contains(id) => out.incompatible.push(id.clone()),
+                _ => {}
             }
         }
     }
@@ -465,7 +487,8 @@ pub(crate) mod tests {
         let new = version("b2", &["fabric"], "client_and_server", "beta", "2026-10-01");
         let plan = plan(&network(), &modrinth("mod"), &[new, old]).unwrap();
         assert_eq!(plan.placements[0].file.as_ref().unwrap().version_id, "r1");
-        assert_eq!(plan.required, vec!["P7dR8mSH".to_string()]);
+        assert_eq!(plan.required, vec![("P7dR8mSH".to_string(), None)]);
+        assert_eq!(plan.optional, vec!["opt".to_string()]);
         // client_and_server, but Paper servers cannot run it
         assert!(plan.notes.iter().any(|n| n.contains("짝 플러그인")));
     }

@@ -12,6 +12,28 @@
   }
 
   const num = (s: string) => (s.trim() ? Number(s) : undefined);
+  const OPTION_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
+  const options = $derived(p.gameOptions ?? []);
+  let newKey = $state('');
+  let newValue = $state('');
+  const keyProblem = $derived(
+    !newKey.trim() ? '' : !OPTION_KEY.test(newKey.trim()) ? '키는 영문·숫자·_ . - 만' : options.some((o) => o.key === newKey.trim()) ? '이미 있는 키' : '',
+  );
+
+  function addOption(key: string, value: string, enforce = false) {
+    edit((d) => (d.gameOptions = [...(d.gameOptions ?? []), { key, value, enforce }]));
+  }
+
+  function setOption(i: number, change: (o: { key: string; value: string; enforce: boolean }) => void) {
+    edit((d) => change(d.gameOptions![i]));
+  }
+
+  function removeOption(i: number) {
+    edit((d) => {
+      d.gameOptions!.splice(i, 1);
+      if (d.gameOptions!.length === 0) d.gameOptions = undefined;
+    });
+  }
   let newGroup = $state('');
 
   const kind = $derived(
@@ -77,6 +99,39 @@
     </label>
   </div>
 {/if}
+
+<div class="section-title">게임 옵션 <span class="muted small">플레이어의 options.txt에 합쳐요 (자바)</span></div>
+<div class="group">
+  {#each options as o, i (o.key)}
+    <div class="item-row">
+      <div class="text"><span class="title mono">{o.key}</span></div>
+      <input value={o.value} onchange={(e) => setOption(i, (x) => (x.value = e.currentTarget.value))} />
+      <select value={o.enforce ? 'enforce' : 'initial'} onchange={(e) => setOption(i, (x) => (x.enforce = e.currentTarget.value === 'enforce'))}>
+        <option value="initial">처음만</option>
+        <option value="enforce">늘 맞춤</option>
+      </select>
+      <button onclick={() => removeOption(i)}>빼기</button>
+    </div>
+  {:else}
+    <div class="item-row"><div class="text"><span class="desc">아직 없어요. "처음만"은 플레이어가 바꾸면 그대로 두고, "늘 맞춤"은 동기화할 때마다 되돌려요.</span></div></div>
+  {/each}
+  <div class="item-row">
+    <input placeholder="키 (예: lang)" bind:value={newKey} />
+    <input placeholder="값 (예: ko_kr)" bind:value={newValue} />
+    <button
+      disabled={!newKey.trim() || !!keyProblem}
+      onclick={() => {
+        addOption(newKey.trim(), newValue);
+        newKey = '';
+        newValue = '';
+      }}>더하기</button
+    >
+    {#if !options.some((o) => o.key === 'lang')}
+      <button onclick={() => addOption('lang', 'ko_kr')} title="처음 설치할 때 게임 언어를 한국어로">한국어로 시작</button>
+    {/if}
+  </div>
+  {#if keyProblem}<div class="note warn">{keyProblem}</div>{/if}
+</div>
 
 <label class="row gap" title="런처가 동기화할 때 플레이어 게임의 멀티플레이 목록 맨 위에 이 서버를 넣어요. 플레이어가 직접 넣은 서버는 그대로 둬요.">
   <input type="checkbox" checked={!p.noServerList} onchange={(e) => edit((d) => (d.noServerList = !e.currentTarget.checked || undefined))} />

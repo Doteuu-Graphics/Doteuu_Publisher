@@ -113,6 +113,8 @@ export interface Project {
   allowIpAddress?: boolean;
   /** 플레이어의 멀티플레이 목록에 넣지 않음 (Core C-4) */
   noServerList?: boolean;
+  /** 플레이어 options.txt에 합칠 키 (Core C-5) */
+  gameOptions?: { key: string; value: string; enforce: boolean }[];
   icon?: ImageSource;
   banners?: ImageSource[];
   slideSeconds?: number;

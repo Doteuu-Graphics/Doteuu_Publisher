@@ -420,6 +420,20 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
     if !project.client_managed.is_empty() {
         client.insert("managedDirectories".into(), json!(project.client_managed));
     }
+    // options.txt keys (Core C-5)
+    if !project.game_options.is_empty() {
+        let group = |enforce: bool| -> serde_json::Map<String, Value> {
+            project.game_options.iter().filter(|o| o.enforce == enforce).map(|o| (o.key.clone(), json!(o.value))).collect()
+        };
+        let mut options = serde_json::Map::new();
+        for (name, enforce) in [("enforce", true), ("initial", false)] {
+            let g = group(enforce);
+            if !g.is_empty() {
+                options.insert(name.into(), Value::Object(g));
+            }
+        }
+        client.insert("options".into(), Value::Object(options));
+    }
     // the server in the players' multiplayer list (Core C-4); Java clients only
     if !project.no_server_list && client["minecraft"]["edition"] == "java" && !project.address.host.trim().is_empty() {
         let address = match project.address.port {
@@ -1009,7 +1023,11 @@ mod tests {
     #[test]
     fn publishes_a_network() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = with_items(tmp.path());
+        let mut p = with_items(tmp.path());
+        p.game_options = vec![
+            crate::project::GameOption { key: "lang".into(), value: "ko_kr".into(), enforce: true },
+            crate::project::GameOption { key: "renderDistance".into(), value: "12".into(), enforce: false },
+        ];
         let Ok(r) = publish(&p, tmp.path()) else {
             panic!("publish failed")
         };
@@ -1023,6 +1041,10 @@ mod tests {
         let files = client["files"].as_array().unwrap();
         assert_eq!(files.len(), 3);
         assert_eq!(client["managedDirectories"], json!(["mods"]));
+        assert_eq!(client["options"], json!({ "enforce": { "lang": "ko_kr" }, "initial": { "renderDistance": "12" } }));
+        let mut bad = p.clone();
+        bad.game_options.push(crate::project::GameOption { key: "a:b".into(), value: "1".into(), enforce: false });
+        assert!(bad.validate().is_err());
         // the server goes into the players' multiplayer list (Core C-4)
         assert_eq!(client["serverList"].as_array().unwrap().len(), 1);
         assert!(client["serverList"][0]["address"].as_str().is_some_and(|a| !a.is_empty()));

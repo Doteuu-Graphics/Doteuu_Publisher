@@ -53,6 +53,9 @@ pub struct Project {
     /// Do not put the server in the players' in-game multiplayer list (Core C-4 `serverList`)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_server_list: bool,
+    /// Game option keys merged into the players' options.txt (Core C-5)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_options: Vec<GameOption>,
     /// Server icon shown in the launcher (Core C-7)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ImageSource>,
@@ -103,6 +106,17 @@ impl LoaderKind {
             Self::Neoforge => "neoforge",
         }
     }
+}
+
+/// One `options.txt` key (Core C-5)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameOption {
+    pub key: String,
+    pub value: String,
+    /// Set on every sync; otherwise only when the player has no value yet
+    #[serde(default)]
+    pub enforce: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -383,6 +397,7 @@ impl Project {
             storage: None,
             allow_ip_address: false,
             no_server_list: false,
+            game_options: Vec::new(),
             icon: None,
             banners: Vec::new(),
             slide_seconds: None,
@@ -393,6 +408,18 @@ impl Project {
 
     /// Structural rules the editor must keep (manifest rules are in `check`)
     pub fn validate(&self) -> Result<()> {
+        if self.game_options.len() > 200 {
+            return Err(invalid("at most 200 game options"));
+        }
+        for (n, o) in self.game_options.iter().enumerate() {
+            let key_ok = (1..=128).contains(&o.key.len()) && o.key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+            if !key_ok || o.value.chars().count() > 1024 || o.value.chars().any(char::is_control) {
+                return Err(invalid(&format!("game option {:?}: letters, digits, _ . - only in the key, one line value", o.key)));
+            }
+            if self.game_options[..n].iter().any(|x| x.key == o.key) {
+                return Err(invalid(&format!("game option {:?} is listed twice", o.key)));
+            }
+        }
         if self.format != PROJECT_FORMAT {
             return Err(invalid("not a Dot Publisher project"));
         }

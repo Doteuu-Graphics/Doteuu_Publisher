@@ -496,8 +496,10 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
                     return None;
                 }
                 let lower = path.to_ascii_lowercase();
-                if ![".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.ends_with(e)) {
-                    problems.push(fail(format!("{path}: PNG·JPEG·WebP 이미지만 쓸 수 있어요")));
+                if ![".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|e| lower.ends_with(e)) {
+                    problems.push(fail(format!(
+                        "{path}: PNG·JPEG·WebP·GIF 이미지만 쓸 수 있어요 (동영상은 \"움직이는 이미지로 바꾸기\")"
+                    )));
                     return None;
                 }
                 let file = project_dir.join(FILES_DIR).join(path);
@@ -508,6 +510,11 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
                         return None;
                     }
                 };
+                // the content, not just the name (Core E-017: PNG, JPEG, WebP, GIF)
+                if crate::media::image_kind(&bytes).is_none() {
+                    problems.push(fail(format!("{path}: 이미지 파일이 아니에요(이름만 이미지예요)")));
+                    return None;
+                }
                 if bytes.len() > 16 * 1024 * 1024 {
                     problems.push(fail(format!("{path}: 이미지는 16MiB보다 작아야 해요")));
                     return None;
@@ -864,6 +871,32 @@ pub fn publish_dist(store: &crate::store::Store, dist: &Dist) -> std::result::Re
     })
 }
 
+/// What publishing now would change, without writing anything: each server built in memory and
+/// compared with what the publish folder publishes. Servers with problems are left out.
+pub fn preview_dist(store: &crate::store::Store, dist: &Dist) -> Result<Vec<crate::diff::ServerDiff>> {
+    use crate::diff::{self, ServerSnap, Side};
+    let out = store.dist_publish_dir(dist)?;
+    let before = diff::snapshot(&out);
+    let created = now_rfc3339();
+    let mut after = diff::Snapshot::new();
+    for (p, dir) in dist_servers(store, dist)? {
+        let Ok(built) = build(&p, &dir, &created) else { continue };
+        let mut s = ServerSnap { name: p.name.clone(), sides: Default::default() };
+        s.sides.insert(diff::CLIENT.into(), Side { name: "클라이언트".into(), files: Some(diff::files_of(&built.client)) });
+        let single = p.targets.len() == 1 && p.targets[0].role == Role::Single;
+        for (target, manifest) in &built.servers {
+            let (id, name) = if single {
+                (diff::SERVER.to_owned(), "서버".to_owned())
+            } else {
+                (target.clone(), p.target(target).map(|t| t.name.clone()).unwrap_or_else(|| target.clone()))
+            };
+            s.sides.insert(id, Side { name, files: Some(diff::files_of(manifest)) });
+        }
+        after.insert(p.id.clone(), s);
+    }
+    Ok(diff::diff(&before, &after))
+}
+
 fn set_notices(entry: &mut Value, url: Option<&str>) {
     let e = entry.as_object_mut().expect("object");
     match url {
@@ -1000,7 +1033,7 @@ mod tests {
         use crate::project::ImageSource;
         let tmp = tempfile::tempdir().unwrap();
         let mut p = with_items(tmp.path());
-        std::fs::write(tmp.path().join("files/icon.png"), b"png-bytes").unwrap();
+        std::fs::write(tmp.path().join("files/icon.png"), b"\x89PNG\r\n\x1a\n-").unwrap();
         p.icon = Some(ImageSource::File {
             path: "icon.png".into(),
         });
@@ -1017,6 +1050,7 @@ mod tests {
         let icon_url = s["icon"]["url"].as_str().unwrap();
         assert!(out.join(icon_url).is_file());
         assert_eq!(s["icon"]["size"], 9);
+        assert_eq!(s["icon"]["url"].as_str().map(|u| u.starts_with("objects/")), Some(true));
         assert_eq!(s["banners"], json!([{ "url": "https://images.example.com/a.jpg" }]));
         assert_eq!(s["slideSeconds"], 10);
         // bad images are problems, not silent
@@ -1029,6 +1063,14 @@ mod tests {
             },
         ];
         assert_eq!(check(&p, tmp.path()).len(), 2);
+        // a file named like an image is checked by its content
+        std::fs::write(tmp.path().join("files/fake.png"), b"<html>").unwrap();
+        p.banners = vec![ImageSource::File { path: "fake.png".into() }];
+        assert!(check(&p, tmp.path())[0].message.contains("이미지 파일이 아니에요"));
+        // moving images are fine (Core E-017)
+        std::fs::write(tmp.path().join("files/moving.gif"), b"GIF89a....").unwrap();
+        p.banners = vec![ImageSource::File { path: "moving.gif".into() }];
+        assert!(check(&p, tmp.path()).is_empty());
     }
 
     #[test]

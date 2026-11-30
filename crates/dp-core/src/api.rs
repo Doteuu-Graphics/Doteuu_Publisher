@@ -89,8 +89,10 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
     if let (Some(gh), Some(storage)) = (&gh, &dist.storage) {
         crate::hosting::pull(gh, storage, &out)?;
     }
+    let before = crate::diff::snapshot(&out);
     match export::publish_dist(&ctx.store, &dist) {
         Ok(r) => {
+            let changes = crate::diff::diff(&before, &crate::diff::snapshot(&out));
             let uploaded = match (&gh, &dist.storage) {
                 (Some(gh), Some(storage)) => Some(crate::hosting::upload(
                     gh,
@@ -103,11 +105,100 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
                 )?),
                 _ => None,
             };
-            Ok(json!({ "ok": true, "published": r, "uploaded": uploaded }))
+            record_history(ctx, &dist.id, &r.updated_at, &changes, &out);
+            Ok(json!({ "ok": true, "published": r, "uploaded": uploaded, "changes": changes }))
         }
         Err(DistPublishError::Problems(list)) => Ok(json!({ "ok": false, "problems": list })),
         Err(DistPublishError::Failed(e)) => Err(e),
     }
+}
+
+/// The project's last publishes, newest first (`publish-history.json` in its folder)
+const HISTORY_FILE: &str = "publish-history.json";
+const HISTORY_KEEP: usize = 20;
+/// Publishes whose files stay in the repository for going back (the current one included)
+const KEEP_PUBLISHES: usize = 3;
+
+fn read_history(ctx: &Ctx, dist_id: &str) -> Vec<Value> {
+    ctx.store
+        .dist_dir(dist_id)
+        .ok()
+        .and_then(|d| std::fs::read(d.join(HISTORY_FILE)).ok())
+        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Notes a publish: when, what changed, and (for the last few) which stored files it uses
+fn record_history(ctx: &Ctx, dist_id: &str, at: &str, changes: &[crate::diff::ServerDiff], out: &std::path::Path) {
+    let Ok(dir) = ctx.store.dist_dir(dist_id) else { return };
+    let mut list = read_history(ctx, dist_id);
+    let count = |kind: &str| changes.iter().flat_map(|s| &s.changes).filter(|c| c.kind == kind).count();
+    list.insert(
+        0,
+        json!({
+            "at": at,
+            "summary": { "added": count("added"), "updated": count("updated"), "removed": count("removed") },
+            "servers": changes,
+            "objects": crate::diff::referenced_objects(out),
+        }),
+    );
+    list.truncate(HISTORY_KEEP);
+    for old in list.iter_mut().skip(KEEP_PUBLISHES) {
+        if let Some(o) = old.as_object_mut() {
+            o.remove("objects");
+        }
+    }
+    let _ = std::fs::write(dir.join(HISTORY_FILE), serde_json::to_vec_pretty(&list).expect("history serializes"));
+}
+
+/// Stored files (local `objects/` and release assets) that neither the current publish nor the
+/// previous two use. `apply` deletes them; otherwise only counts.
+fn cleanup(ctx: &Ctx, dist_id: &str, apply: bool) -> Result<Value> {
+    let dist = ctx.store.load_dist(dist_id)?;
+    let out = ctx.store.dist_publish_dir(&dist)?;
+    let mut keep = crate::diff::referenced_objects(&out);
+    for h in read_history(ctx, dist_id).iter().take(KEEP_PUBLISHES) {
+        keep.extend(h["objects"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
+    }
+    let is_object = |n: &str| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut local = Vec::new();
+    for shard in std::fs::read_dir(out.join("objects")).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if is_object(&name) && !keep.contains(&name) {
+                local.push((name, f.path(), f.metadata().map(|m| m.len()).unwrap_or(0)));
+            }
+        }
+    }
+    let mut remote = Vec::new();
+    let gh_storage = match &dist.storage {
+        Some(storage @ crate::hosting::Storage::GitHub { owner, repo, branch, release }) => {
+            let gh = ctx.github_client()?;
+            let rel = gh.release(owner, repo, release, branch)?;
+            for (name, (id, size)) in gh.asset_ids(owner, repo, rel.id)? {
+                if is_object(&name) && !keep.contains(&name) {
+                    remote.push((name, id, size));
+                }
+            }
+            Some((gh, storage.clone()))
+        }
+        _ => None,
+    };
+    let mut names: std::collections::BTreeSet<&str> = local.iter().map(|(n, _, _)| n.as_str()).collect();
+    names.extend(remote.iter().map(|(n, _, _)| n.as_str()));
+    let bytes: u64 = local.iter().map(|x| x.2).sum::<u64>().max(remote.iter().map(|x| x.2).sum());
+    let count = names.len();
+    if apply {
+        if let Some((gh, crate::hosting::Storage::GitHub { owner, repo, .. })) = &gh_storage {
+            for (_, id, _) in &remote {
+                gh.delete_asset(owner, repo, *id)?;
+            }
+        }
+        for (_, path, _) in &local {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(json!({ "count": count, "bytes": bytes, "deleted": apply, "keptPublishes": KEEP_PUBLISHES }))
 }
 
 /// After a notice changed: write the project's notices and commit them to its repository right
@@ -443,6 +534,51 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 .collect();
             Ok(json!(list))
         }
+        "publish.preview" => {
+            let q: ByDist = params(p)?;
+            let dist = store.load_dist(&q.dist_id)?;
+            // compare with what the repository serves now (no network: with the local folder)
+            if let Some(storage) = &dist.storage
+                && let Ok(gh) = ctx.github_client()
+            {
+                let _ = crate::hosting::pull(&gh, storage, &store.dist_publish_dir(&dist)?);
+            }
+            let changes = export::preview_dist(store, &dist)?;
+            let mut compat = Vec::new();
+            for id in &dist.servers {
+                let Ok(project) = store.load(id) else { continue };
+                let issues = crate::compat::check(&project);
+                let errors = issues.iter().filter(|i| i.level == crate::compat::Level::Error).count();
+                if errors > 0 {
+                    compat.push(json!({ "server": id, "serverName": project.name, "errors": errors }));
+                }
+            }
+            Ok(json!({ "changes": changes, "compat": compat }))
+        }
+        "publish.history" => {
+            let q: ByDist = params(p)?;
+            let list: Vec<Value> = read_history(ctx, &q.dist_id)
+                .into_iter()
+                .map(|mut h| {
+                    if let Some(o) = h.as_object_mut() {
+                        o.remove("objects");
+                    }
+                    h
+                })
+                .collect();
+            Ok(json!(list))
+        }
+        "publish.cleanup" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                dist_id: String,
+                #[serde(default)]
+                apply: bool,
+            }
+            let q: Q = params(p)?;
+            cleanup(ctx, &q.dist_id, q.apply)
+        }
         "modrinth.browse" => {
             let q: modrinth::Browse = params(p)?;
             Ok(ctx.modrinth.browse(&q)?)
@@ -691,6 +827,65 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             }
             store.save(&project)?;
             Ok(to(&project))
+        }
+        "files.put" => {
+            // a file the admin picked on the screen, into the server's files/ folder
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                path: String,
+                base64: String,
+            }
+            let q: Q = params(p)?;
+            crate::check::check_path(&q.path).map_err(invalid)?;
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(q.base64.as_bytes())
+                .map_err(|_| invalid("파일을 읽지 못했어요"))?;
+            if bytes.len() > 200 * 1024 * 1024 {
+                return Err(invalid("200MB보다 작은 파일만 넣을 수 있어요"));
+            }
+            let target = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR).join(&q.path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(crate::error::io("create folder", parent))?;
+            }
+            std::fs::write(&target, &bytes).map_err(crate::error::io("write", &target))?;
+            Ok(json!({ "path": q.path, "size": bytes.len() }))
+        }
+        "media.status" => Ok(json!({
+            "ffmpeg": crate::media::find_ffmpeg(store.root()).map(|p| p.display().to_string()),
+            "canInstall": cfg!(windows),
+            "source": crate::media::FFMPEG_ZIP,
+        })),
+        "media.installFfmpeg" => {
+            let path = crate::media::install_ffmpeg(store.root())?;
+            Ok(json!({ "ffmpeg": path.display().to_string() }))
+        }
+        "media.convert" => {
+            // a video or GIF in files/ → an animated WebP next to it (files/launcher/…)
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                path: String,
+                #[serde(rename = "use")]
+                usage: crate::media::Use,
+            }
+            let q: Q = params(p)?;
+            crate::check::check_path(&q.path).map_err(invalid)?;
+            let ffmpeg = crate::media::find_ffmpeg(store.root()).ok_or_else(|| invalid("FFmpeg가 없어요"))?;
+            let files = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR);
+            let stem = q.path.rsplit('/').next().unwrap_or(&q.path);
+            let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+            let suffix = match q.usage {
+                crate::media::Use::Icon => "icon",
+                crate::media::Use::Banner => "banner",
+            };
+            let out_path = format!("launcher/{stem}-{suffix}.webp");
+            crate::check::check_path(&out_path).map_err(invalid)?;
+            let size = crate::media::to_animated_webp(&ffmpeg, &files.join(&q.path), &files.join(&out_path), q.usage)?;
+            Ok(json!({ "path": out_path, "size": size }))
         }
         "files.list" => {
             let q: ById = params(p)?;
@@ -1131,6 +1326,35 @@ mod tests {
         call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
         let doc: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
         assert_eq!(doc["servers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn preview_and_history_show_what_a_publish_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "도트" })).unwrap();
+        call(&ctx, "projects.create", single("lobby")).unwrap();
+        let dir = ctx.store.project_dir("lobby").unwrap();
+        std::fs::write(dir.join("files/options.txt"), "lang:ko_kr\n").unwrap();
+        call(&ctx, "items.addLocal", json!({ "projectId": "lobby", "path": "options.txt" })).unwrap();
+        // nothing published yet: the server is new
+        let pre = call(&ctx, "publish.preview", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(pre["changes"][0]["status"], "new");
+        assert_eq!(call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+        // the file changes: the preview and the publish say so, by name
+        std::fs::write(dir.join("files/options.txt"), "lang:en_us\n").unwrap();
+        let pre = call(&ctx, "publish.preview", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(pre["changes"][0]["status"], "changed");
+        assert_eq!(pre["changes"][0]["changes"][0]["kind"], "updated");
+        assert_eq!(pre["changes"][0]["changes"][0]["name"], "options.txt");
+        let run = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(run["changes"][0]["changes"][0]["kind"], "updated");
+        let history = call(&ctx, "publish.history", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        assert_eq!(history[0]["summary"]["updated"], 1);
+        // the old options.txt is still kept: the previous publish may be needed again
+        let c = call(&ctx, "publish.cleanup", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(c["count"], 0);
     }
 
     #[test]

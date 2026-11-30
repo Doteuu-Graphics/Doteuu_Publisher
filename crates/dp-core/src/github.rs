@@ -528,6 +528,41 @@ impl GitHub {
         Ok(out)
     }
 
+    /// name → (asset id, size) of the release's assets
+    pub fn asset_ids(&self, owner: &str, repo: &str, release: u64) -> Result<HashMap<String, (u64, u64)>> {
+        let mut out = HashMap::new();
+        for page in 1..=20 {
+            let (s, v) = self.json(
+                "GET",
+                &self.api(&format!("/repos/{owner}/{repo}/releases/{release}/assets?per_page=100&page={page}")),
+                None,
+            )?;
+            if s != 200 {
+                return Err(self.fail("자산 목록", s, &v));
+            }
+            let list = v.as_array().cloned().unwrap_or_default();
+            for a in &list {
+                if let (Some(n), Some(id), Some(size)) = (a["name"].as_str(), a["id"].as_u64(), a["size"].as_u64()) {
+                    out.insert(n.to_owned(), (id, size));
+                }
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Deletes one release asset (only when the admin asks to clean up old files)
+    pub fn delete_asset(&self, owner: &str, repo: &str, id: u64) -> Result<()> {
+        let (s, b) = self.send("DELETE", &self.api(&format!("/repos/{owner}/{repo}/releases/assets/{id}")), None)?;
+        if s == 204 || s == 404 {
+            return Ok(());
+        }
+        let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+        Err(self.fail("예전 파일 지우기", s, &v))
+    }
+
     pub fn upload_asset(&self, owner: &str, repo: &str, release: u64, name: &str, bytes: Vec<u8>) -> Result<()> {
         check_name(name, "asset")?;
         if bytes.len() as u64 > MAX_ASSET {

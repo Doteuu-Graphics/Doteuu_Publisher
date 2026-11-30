@@ -127,6 +127,18 @@
     }
   }
 
+  /** 런처 exe 옆에 두면 플레이어가 주소를 넣지 않아도 되는 파일 */
+  function downloadLauncherConfig(url: string) {
+    const blob = new Blob([`${JSON.stringify({ distribution: url }, null, 2)}\n`], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'launcher.json';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
   async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -219,6 +231,11 @@
       </span>
     </div>
     <button class="primary" onclick={() => copy(uploaded!.distributionUrls[0])}>{copied ? '복사했어요' : '복사'}</button>
+    <button onclick={() => downloadLauncherConfig(uploaded!.distributionUrls[0])}>launcher.json</button>
+  </div>
+  <div class="note gap">
+    플레이어는 공식 도트 런처의 <b>설정 › 서버 목록 주소</b>에 이 주소를 넣으면 돼요. 런처를 직접 나눠 줄 때는
+    <span class="mono">launcher.json</span>을 받아 런처 실행 파일 옆에 두면 주소를 넣지 않아도 바로 서버 목록이 열려요.
   </div>
   {#if !uploaded.pages}
     <div class="note warn gap">

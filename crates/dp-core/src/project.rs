@@ -231,7 +231,16 @@ pub enum ItemSource {
     },
     /// A file or folder under the project's `files/` folder
     #[serde(rename_all = "camelCase")]
-    Local { path: String },
+    Local {
+        path: String,
+        /// Version a jar says it is ("내 파일 넣기"), shown to players as `meta.version`
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        /// Id a jar gives itself (`fabric:sodium`, `plugin:LuckPerms`): the same id under another
+        /// file name is a new version of it (`origin.projectId`)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mod_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

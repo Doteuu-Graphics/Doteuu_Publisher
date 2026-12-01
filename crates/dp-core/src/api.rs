@@ -260,6 +260,96 @@ fn sync_notices(ctx: &Ctx, server_id: &str) -> Value {
     run().unwrap_or_else(|e| json!({ "published": "failed", "error": e.to_string() }))
 }
 
+/// Folder under `files/` where "내 파일 넣기" keeps the jars it copied in
+const JARS_DIR: &str = "jars";
+
+/// Deletes a jar the publisher copied into `files/jars/` once no item uses it
+fn remove_jar_copy(store: &Store, project: &Project, path: &str) -> Result<()> {
+    let in_use = project.items.iter().any(|i| matches!(&i.source, ItemSource::Local { path: p, .. } if p == path));
+    let prefix = format!("{JARS_DIR}/");
+    if in_use || !path.starts_with(&prefix) || path[prefix.len()..].contains('/') {
+        return Ok(());
+    }
+    let file = store.project_dir(&project.id)?.join(crate::store::FILES_DIR).join(path);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::Io { what: "remove", path: file.display().to_string(), source: e }),
+    }
+}
+
+/// "내 파일 넣기": a downloaded mod or plugin jar. Reads what it is, copies it to `files/jars/`,
+/// places it like a Modrinth item would be. The same mod again (by its id) replaces the old file.
+fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Result<Value> {
+    crate::jar::check_file_name(file_name)?;
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64.as_bytes())
+        .map_err(|_| invalid("파일을 읽지 못했어요"))?;
+    if bytes.len() > 200 * 1024 * 1024 {
+        return Err(invalid("200MB보다 작은 파일만 넣을 수 있어요"));
+    }
+    let info = crate::jar::read(&bytes, file_name)?;
+    let mut project = store.load(project_id)?;
+    let (mut placements, notes) = crate::jar::placements(&project, &info, file_name)?;
+    let path = format!("{JARS_DIR}/{file_name}");
+    let id = format!("local:{path}");
+    // the same mod already in (by its id): this is its new version
+    let old = info.id.as_ref().and_then(|mid| {
+        project
+            .items
+            .iter()
+            .position(|i| matches!(&i.source, ItemSource::Local { mod_id: Some(m), .. } if m == mid))
+    });
+    if old.is_none() && project.items.iter().any(|i| i.id == id) {
+        return Err(invalid(format!("{file_name}은(는) 이미 들어 있어요.")));
+    }
+    let mut note_list = vec![
+        "직접 넣은 파일이에요. 의존성 검사·업데이트 확인에서 빠지고, 게시하면 이 파일을 저장소에 올려요(재배포가 허락된 파일인지 확인하세요).".to_owned(),
+    ];
+    note_list.extend(notes);
+    let file = store.project_dir(&project.id)?.join(crate::store::FILES_DIR).join(&path);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(crate::error::io("create folder", parent))?;
+    }
+    std::fs::write(&file, &bytes).map_err(crate::error::io("write", &file))?;
+    let mut old_version = None;
+    let mut old_path = None;
+    if let Some(at) = old {
+        // keep how it was: optional group on the client, sync policy
+        let before = project.items.remove(at);
+        for pl in &mut placements {
+            if let Some(o) = before.placements.iter().find(|o| o.target == pl.target) {
+                pl.group = o.group.clone();
+                pl.sync = o.sync;
+            }
+        }
+        if let ItemSource::Local { version, path, .. } = &before.source {
+            old_version = Some(version.clone());
+            old_path = Some(path.clone());
+        }
+    }
+    project.items.push(Item {
+        id,
+        name: info.name.clone(),
+        source: ItemSource::Local { path: path.clone(), version: info.version.clone(), mod_id: info.id.clone() },
+        placements,
+        notes: note_list,
+    });
+    store.save(&project)?;
+    if let Some(old_path) = old_path.filter(|o| *o != path) {
+        remove_jar_copy(store, &project, &old_path)?;
+    }
+    let added = project.items.last().expect("just pushed");
+    Ok(json!({
+        "project": to(&project),
+        "name": added.name,
+        "version": info.version,
+        "targets": added.placements.iter().map(|p| p.target.clone()).collect::<Vec<_>>(),
+        "replaced": old_version.map(|v| json!({ "from": v })),
+    }))
+}
+
 pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Value> {
     match method {
         // publish returns its problems as data, not as an error
@@ -871,7 +961,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             project.items.push(Item {
                 id,
                 name,
-                source: ItemSource::Local { path: q.path.clone() },
+                source: ItemSource::Local { path: q.path.clone(), version: None, mod_id: None },
                 placements: vec![Placement {
                     target: q.target.unwrap_or_else(|| CLIENT.into()),
                     path: q.dest.unwrap_or(q.path),
@@ -893,13 +983,29 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             }
             let q: Q = params(p)?;
             let mut project = store.load(&q.project_id)?;
+            let removed = project.items.iter().find(|i| i.id == q.item_id).map(|i| i.source.clone());
             let before = project.items.len();
             project.items.retain(|i| i.id != q.item_id);
             if project.items.len() == before {
                 return Err(Error::NotFound(q.item_id));
             }
             store.save(&project)?;
+            // a jar put in by "내 파일 넣기" was copied in by the publisher: its copy goes too
+            if let Some(ItemSource::Local { path, .. }) = removed {
+                remove_jar_copy(store, &project, &path)?;
+            }
             Ok(to(&project))
+        }
+        "items.addJar" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                file_name: String,
+                base64: String,
+            }
+            let q: Q = params(p)?;
+            add_jar(store, &q.project_id, &q.file_name, &q.base64)
         }
         "files.put" => {
             // a file the admin picked on the screen, into the server's files/ folder
@@ -1344,6 +1450,61 @@ mod tests {
             web: base.into(),
         };
         ctx
+    }
+
+    #[test]
+    fn own_jars_go_where_they_belong() {
+        use base64::Engine as _;
+        let b64 = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let jar = crate::jar::tests::jar;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "도트" })).unwrap();
+        let net = json!({
+            "distId": "dot", "id": "net", "name": "네트워크", "minecraft": "26.3",
+            "loader": { "type": "fabric", "version": "0.20.1" },
+            "address": { "host": "play.example.com" },
+            "layout": { "kind": "network", "proxyVersion": "3.4.0", "backends": [
+                { "id": "lobby", "name": "로비", "software": { "name": "paper", "version": "26.3" } }
+            ] }
+        });
+        let created = call(&ctx, "projects.create", net).unwrap();
+        let proxy = created["targets"].as_array().unwrap().iter().find(|t| t["role"] == "proxy").unwrap()["id"].as_str().unwrap().to_owned();
+        let add = |name: &str, bytes: Vec<u8>| call(&ctx, "items.addJar", json!({ "projectId": "net", "fileName": name, "base64": b64(bytes) }));
+
+        let mod_v1 = jar(&[("fabric.mod.json", r#"{"id":"sodium","name":"Sodium","version":"0.6.1","environment":"client"}"#)]);
+        let r = add("sodium-0.6.1.jar", mod_v1).unwrap();
+        assert_eq!(r["targets"], json!(["client"]));
+        assert_eq!(r["version"], "0.6.1");
+        let r = add("LuckPerms.jar", jar(&[("plugin.yml", "name: LuckPerms\nversion: 5.5\n")])).unwrap();
+        assert_eq!(r["targets"], json!(["lobby"]));
+        let r = add("tab-velocity.jar", jar(&[("velocity-plugin.json", r#"{"id":"tab","name":"TAB","version":"5.0"}"#)])).unwrap();
+        assert_eq!(r["targets"], json!([proxy]));
+        // a forge mod has no place in a fabric project; nothing that is not a mod or plugin either
+        assert!(add("jei.jar", jar(&[("META-INF/mods.toml", "[[mods]]\nmodId=\"jei\"\n")])).is_err());
+        assert!(add("notes.jar", jar(&[("a.txt", "x")])).is_err());
+
+        let files = ctx.store.project_dir("net").unwrap().join("files/jars");
+        assert!(files.join("sodium-0.6.1.jar").is_file());
+        // the same mod again: a new version of the same item, the old copy goes
+        let mod_v2 = jar(&[("fabric.mod.json", r#"{"id":"sodium","name":"Sodium","version":"0.6.2","environment":"client"}"#)]);
+        let r = add("sodium-0.6.2.jar", mod_v2).unwrap();
+        assert_eq!(r["replaced"]["from"], "0.6.1");
+        let items = r["project"]["items"].as_array().unwrap();
+        assert_eq!(items.iter().filter(|i| i["name"] == "Sodium").count(), 1);
+        let sodium = items.iter().find(|i| i["name"] == "Sodium").unwrap();
+        assert_eq!(sodium["source"]["version"], "0.6.2");
+        assert_eq!(sodium["source"]["modId"], "fabric:sodium");
+        assert_eq!(sodium["placements"][0]["path"], "mods/sodium-0.6.2.jar");
+        assert!(!files.join("sodium-0.6.1.jar").exists() && files.join("sodium-0.6.2.jar").is_file());
+        // removing the item removes the copy
+        let id = sodium["id"].as_str().unwrap().to_owned();
+        call(&ctx, "items.remove", json!({ "projectId": "net", "itemId": id })).unwrap();
+        assert!(!files.join("sodium-0.6.2.jar").exists());
+        // the manifest tells players the name, version and id
+        let p = ctx.store.load("net").unwrap();
+        let lp = p.items.iter().find(|i| i.name == "LuckPerms").unwrap();
+        assert!(matches!(&lp.source, ItemSource::Local { version: Some(v), mod_id: Some(m), .. } if v == "5.5" && m == "plugin:LuckPerms"));
     }
 
     #[test]

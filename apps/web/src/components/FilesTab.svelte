@@ -26,11 +26,12 @@
   }
   onMount(load);
 
-  const localItems = $derived(p.items.filter((i) => i.source.provider === 'local'));
+  // jar는 모드·플러그인 탭의 "내 파일 넣기"가 다룬다 (files/jars/)
+  const localItems = $derived(p.items.filter((i) => i.source.provider === 'local' && !i.source.path.startsWith('jars/')));
   const used = $derived(new Set(localItems.map((i) => (i.source.provider === 'local' ? i.source.path : ''))));
   // 폴더 안의 파일은 그 폴더를 넣었으면 따로 보이지 않게
   const insideUsed = (path: string) => [...used].some((u) => path.startsWith(`${u}/`));
-  const shown = $derived(entries.filter((e) => !insideUsed(e.path) && !used.has(e.path)));
+  const shown = $derived(entries.filter((e) => !insideUsed(e.path) && !used.has(e.path) && e.path !== 'jars' && !e.path.startsWith('jars/')));
 
   async function add(e: Entry) {
     const d = drafts[e.path];

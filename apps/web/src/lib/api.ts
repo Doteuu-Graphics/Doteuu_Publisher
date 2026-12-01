@@ -84,7 +84,7 @@ export interface Placement {
 }
 export type ItemSource =
   | { provider: 'modrinth'; projectId: string; slug: string; projectType: string }
-  | { provider: 'local'; path: string };
+  | { provider: 'local'; path: string; version?: string; modId?: string };
 export interface Item {
   id: string;
   name: string;

@@ -248,7 +248,7 @@ fn entry(
             }
             m.insert("meta".into(), json!({ "name": display, "version": truncate(&f.version_number, 64), "url": format!("https://modrinth.com/{page}/{slug}") }));
         }
-        ItemSource::Local { path } => {
+        ItemSource::Local { path, version, mod_id } => {
             check_path(path).map_err(invalid)?;
             let src = project_dir.join(FILES_DIR).join(path);
             let meta = std::fs::metadata(&src).map_err(|_| invalid(format!("{FILES_DIR}/{path} is missing")))?;
@@ -266,8 +266,20 @@ fn entry(
             m.insert("size".into(), json!(bytes.len()));
             m.insert("hashes".into(), json!({ "sha256": sha }));
             m.insert("sources".into(), json!([{ "url": object_url(&sha) }]));
-            m.insert("origin".into(), json!({ "provider": "local" }));
-            m.insert("meta".into(), json!({ "name": truncate(name, 100) }));
+            m.insert(
+                "origin".into(),
+                match mod_id {
+                    Some(id) => json!({ "provider": "local", "projectId": truncate(id, 100) }),
+                    None => json!({ "provider": "local" }),
+                },
+            );
+            m.insert(
+                "meta".into(),
+                match version {
+                    Some(v) => json!({ "name": truncate(name, 100), "version": truncate(v, 64) }),
+                    None => json!({ "name": truncate(name, 100) }),
+                },
+            );
             object = Some((sha, bytes));
         }
     }
@@ -1006,7 +1018,7 @@ mod tests {
             p.items.push(Item {
                 id: format!("local:{path}"),
                 name: path.into(),
-                source: ItemSource::Local { path: path.into() },
+                source: ItemSource::Local { path: path.into(), version: None, mod_id: None },
                 placements: vec![Placement {
                     target: CLIENT.into(),
                     path: dest.into(),

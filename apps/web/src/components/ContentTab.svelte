@@ -173,6 +173,65 @@
   }
 
   const modrinthItems = $derived(p.items.filter((i) => i.source.provider === 'modrinth'));
+  // "내 파일 넣기"로 넣은 jar (files/jars/)
+  const isOwnJar = (i: Item) => i.source.provider === 'local' && i.source.path.startsWith('jars/');
+  const listed = $derived(p.items.filter((i) => i.source.provider === 'modrinth' || isOwnJar(i)));
+
+  // ---- 내 파일 넣기: 직접 받은 모드·플러그인 jar ----
+  let picker = $state<HTMLInputElement | null>(null);
+  let dragging = $state(false);
+  let adding = $state(false);
+
+  /** 파일을 base64로 (큰 파일도 한 번에: data URL에서 앞부분을 뗀다) */
+  function base64Of(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',', 2)[1] ?? '');
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+  }
+
+  interface AddedJar {
+    project: Project;
+    name: string;
+    version: string | null;
+    targets: string[];
+    replaced: { from: string | null } | null;
+  }
+
+  async function addFiles(files: FileList | File[] | null | undefined) {
+    const list = [...(files ?? [])];
+    if (!list.length) return;
+    adding = true;
+    messages = [];
+    try {
+      for (const f of list) {
+        if (!f.name.toLowerCase().endsWith('.jar')) {
+          messages.push({ tone: 'warn', text: `${f.name}: jar 파일만 넣을 수 있어요. 다른 파일은 파일 탭에서 넣어요.` });
+          continue;
+        }
+        try {
+          const r = await call<AddedJar>('items.addJar', { projectId: p.id, fileName: f.name, base64: await base64Of(f) });
+          app.replace(r.project);
+          const where = r.targets.map((t) => targetName(p, t)).join(' · ');
+          const ver = r.version ? ` ${r.version}` : '';
+          messages.push({
+            tone: 'ok',
+            text: r.replaced
+              ? `새 판으로 바꿨어요: ${r.name} ${r.replaced.from ?? '?'} → ${r.version ?? '?'} (${where})`
+              : `넣었어요: ${r.name}${ver} → ${where}`,
+          });
+        } catch (e) {
+          messages.push({ tone: 'warn', text: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    } finally {
+      adding = false;
+      if (picker) picker.value = '';
+      check();
+    }
+  }
   const allTargets = $derived([CLIENT, ...p.targets.map((t) => t.id)]);
   const missingTargets = (item: Item) => allTargets.filter((t) => !item.placements.some((x) => x.target === t));
   const pageUrl = (item: Item) =>
@@ -190,7 +249,8 @@
     else parts.push(...servers);
     return parts.join(' · ');
   }
-  const version = (item: Item) => item.placements[0]?.file?.versionNumber ?? '';
+  const version = (item: Item) =>
+    item.source.provider === 'local' ? (item.source.version ?? '') : (item.placements[0]?.file?.versionNumber ?? '');
 </script>
 
 {#snippet versionList(currentId: string | undefined, targetLabel: string)}
@@ -214,8 +274,32 @@
     check();
   }} />
 {:else}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="drop"
+  class:dragging
+  ondragover={(e) => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      dragging = true;
+    }
+  }}
+  ondragleave={() => (dragging = false)}
+  ondrop={(e) => {
+    e.preventDefault();
+    dragging = false;
+    addFiles(e.dataTransfer?.files);
+  }}
+>
+{#if dragging}<div class="drop-hint">여기에 놓으면 jar를 넣어요</div>{/if}
 <div class="toolbar">
   <button class="primary" onclick={() => (browsing = true)}>Modrinth에서 찾아 넣기</button>
+  <button
+    title="직접 받은 모드·플러그인 jar를 넣어요. 끌어다 놓아도 돼요. 클라이언트·서버 중 어디에 둘지는 jar 안의 정보로 정해요."
+    onclick={() => picker?.click()}
+    disabled={adding || app.busy}>{adding ? '넣는 중…' : '내 파일 넣기'}</button
+  >
+  <input bind:this={picker} type="file" accept=".jar" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
   <span class="grow"></span>
   <button class="ghost" onclick={checkUpdates} disabled={app.busy}>업데이트 확인</button>
   <button class="ghost" onclick={check} disabled={checking}>{checking ? '검사 중…' : '다시 검사'}</button>
@@ -266,9 +350,9 @@
   </div>
 {/if}
 
-<div class="section-title">들어 있는 것 <span class="count">{modrinthItems.length}</span></div>
+<div class="section-title">들어 있는 것 <span class="count">{listed.length}</span></div>
 <div class="rows">
-  {#each modrinthItems as item (item.id)}
+  {#each listed as item (item.id)}
     {@const notes = item.notes ?? []}
     <div class="item" class:open={open === item.id}>
       <div class="item-row head" role="button" tabindex="0" onclick={() => toggle(item.id)} onkeydown={(e) => e.key === 'Enter' && toggle(item.id)}>
@@ -276,6 +360,7 @@
           <span class="title">{item.name}</span>
           <span class="desc">{where(item)}</span>
         </div>
+        {#if isOwnJar(item)}<span class="chip" title="직접 넣은 파일">내 파일</span>{/if}
         {#if notes.length}<span class="chip warn" title={notes.join('\n')}>주의 {notes.length}</span>{/if}
         {#if updatesOf(item).length}<span class="chip accent" title="업데이트가 있어요">{updatesOf(item)[0].from} → {updatesOf(item)[0].to.versionNumber}</span>{/if}
         <span class="mono muted ver-sum">{version(item)}</span>
@@ -288,9 +373,13 @@
           {#each item.placements as pl, i (pl.target)}
             <div class="place">
               <span class="chip" class:accent={pl.target === CLIENT} title={pl.path}>{targetName(p, pl.target)}</span>
-              <button class="ghost ver" title="버전 바꾸기" onclick={() => openPicker(item, pl.target)}>
-                {pl.file?.versionNumber} <span class="muted">· {formatSize(pl.file?.size ?? 0)} ▾</span>
-              </button>
+              {#if isOwnJar(item)}
+                <span class="mono muted small" title="놓을 곳">{pl.path}</span>
+              {:else}
+                <button class="ghost ver" title="버전 바꾸기" onclick={() => openPicker(item, pl.target)}>
+                  {pl.file?.versionNumber} <span class="muted">· {formatSize(pl.file?.size ?? 0)} ▾</span>
+                </button>
+              {/if}
               <span class="grow"></span>
               {#if pl.target === CLIENT}
                 <select value={pl.group ?? ''} onchange={(e) => setGroup(item, i, e.currentTarget.value)}>
@@ -310,23 +399,47 @@
             {@render versionList(undefined, targetName(p, picking!.target))}
           {/if}
           <div class="row foot">
-            {#each missingTargets(item) as t}
-              <button class="ghost" onclick={() => openPicker(item, t)}>+ {targetName(p, t)}</button>
-            {/each}
+            {#if isOwnJar(item)}
+              <span class="muted small">새 판은 그 jar를 다시 넣으면 바뀌어요.</span>
+            {:else}
+              {#each missingTargets(item) as t}
+                <button class="ghost" onclick={() => openPicker(item, t)}>+ {targetName(p, t)}</button>
+              {/each}
+            {/if}
             <span class="grow"></span>
-            <button class="ghost" onclick={() => openUrl(pageUrl(item))}>Modrinth</button>
+            {#if !isOwnJar(item)}<button class="ghost" onclick={() => openUrl(pageUrl(item))}>Modrinth</button>{/if}
             <button class="ghost danger" onclick={() => removeItem(item)}>모두 빼기</button>
           </div>
         </div>
       {/if}
     </div>
   {:else}
-    <div class="empty">아직 아무것도 없어요. 위에서 찾아 넣으세요.</div>
+    <div class="empty">아직 아무것도 없어요. 위에서 찾아 넣거나, 직접 받은 jar를 여기에 끌어다 놓으세요.</div>
   {/each}
+</div>
 </div>
 {/if}
 
 <style>
+  .drop {
+    position: relative;
+  }
+  .drop.dragging {
+    outline: 2px dashed var(--accent);
+    outline-offset: 6px;
+    border-radius: var(--radius-sm);
+  }
+  .drop-hint {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin-bottom: 8px;
+    padding: 10px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    text-align: center;
+  }
   .toolbar {
     display: flex;
     align-items: center;

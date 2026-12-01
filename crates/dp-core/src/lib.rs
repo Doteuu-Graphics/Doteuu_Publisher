@@ -10,6 +10,7 @@
 //! project into a publish folder (Core HOSTING H-001): `distribution.json`, one client manifest
 //! and one server manifest per target (MANIFEST_V1, C-6 `targets`).
 
+pub mod app_update;
 pub mod api;
 pub mod check;
 pub mod classify;

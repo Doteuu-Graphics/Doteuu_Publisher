@@ -13,6 +13,8 @@
   import ProjectsPage from './components/ProjectsPage.svelte';
   import NewDist from './components/NewDist.svelte';
   import DistView from './components/DistView.svelte';
+  import UpdateDialog from './components/UpdateDialog.svelte';
+  import { updates } from './lib/update.svelte';
 
   let version = $state('');
   let maximized = $state(false);
@@ -26,6 +28,7 @@
       await app.loadList();
       app.view = 'dashboard';
     });
+    updates.start();
     if (inTauri) {
       const sync = async () => (maximized = await win.isMaximized());
       sync();
@@ -45,6 +48,10 @@
   );
   const openServers = $derived(app.dists.find((d) => d.id === app.dist?.id)?.servers ?? []);
   const inProject = $derived(['project', 'server', 'new-server'].includes(app.view));
+  // 판 표시: 새 판이 있으면 배지가 깜빡이고, 올려 두면 알려 준다. 누르면 업데이트 창
+  const shownVersion = $derived(updates.info?.current ?? version);
+  const newer = $derived(updates.info?.latest?.version ?? null);
+  const versionTip = $derived(newer ? `새 버전이 나왔어요: v${newer} (눌러서 업데이트)` : '도트 퍼블리셔 버전 · 눌러서 업데이트 확인');
 </script>
 
 <div class="frame">
@@ -60,6 +67,13 @@
     </nav>
 
     <div class="right" data-tauri-drag-region>
+      {#if shownVersion}
+        <button class="ver" class:has={newer} aria-label={versionTip} onclick={() => (updates.open = true)}>
+          <span>v{shownVersion}</span>
+          {#if newer}<span class="pulse" aria-hidden="true"></span>{/if}
+          <span class="tip" role="tooltip">{versionTip}</span>
+        </button>
+      {/if}
       <button class="icon" class:active={app.view === 'settings'} title="설정" aria-label="설정" onclick={() => (app.view = app.view === 'settings' ? 'dashboard' : 'settings')}>
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3" />
@@ -162,6 +176,8 @@
   </div>
 </div>
 
+<UpdateDialog />
+
 <style>
   .frame {
     display: flex;
@@ -213,6 +229,66 @@
     align-items: center;
     gap: 6px;
     height: 100%;
+  }
+  .ver {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 11px;
+    border: none;
+    border-radius: 999px;
+    background: var(--glass);
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ver:hover {
+    color: var(--text);
+  }
+  .ver.has {
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: blink 1.2s ease-in-out infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0.2;
+      transform: scale(0.8);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse {
+      animation: none;
+    }
+  }
+  .tip {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 50;
+    width: max-content;
+    max-width: 260px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--solid);
+    color: var(--text);
+    box-shadow: var(--shadow-float);
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s;
+  }
+  .ver:hover .tip,
+  .ver:focus-visible .tip {
+    opacity: 1;
   }
   .icon {
     width: 36px;

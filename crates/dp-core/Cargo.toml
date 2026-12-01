@@ -19,6 +19,7 @@ hex.workspace = true
 zip.workspace = true
 base64.workspace = true
 keyring.workspace = true
+dot-update.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

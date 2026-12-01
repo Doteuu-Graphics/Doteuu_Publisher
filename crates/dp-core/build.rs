@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-const KEYS: [&str; 1] = ["DP_GITHUB_CLIENT_ID"];
+const KEYS: [&str; 3] = ["DP_GITHUB_CLIENT_ID", "DP_UPDATE_REPO", "DP_UPDATE_TOKEN"];
 
 fn main() {
     let env_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env");

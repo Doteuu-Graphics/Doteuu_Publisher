@@ -30,6 +30,8 @@ pub struct Ctx {
     pub github: Endpoints,
     /// What the running publish is doing (shown while it runs; `publish.progress`)
     pub progress: std::sync::Mutex<Option<String>>,
+    /// The publisher's own updates (`update.*`)
+    pub updater: crate::app_update::Updater,
 }
 
 impl Ctx {
@@ -40,8 +42,15 @@ impl Ctx {
             secrets: Box::new(OsSecrets::new(test.as_deref())),
             github: Endpoints::default(),
             progress: std::sync::Mutex::new(None),
+            updater: crate::app_update::Updater::new(false),
             store,
         }
+    }
+
+    /// The desktop app: it can quit itself and be replaced by a new version
+    pub fn with_self_install(mut self) -> Self {
+        self.updater = crate::app_update::Updater::new(true);
+        self
     }
 
     fn github_client(&self) -> Result<GitHub> {
@@ -265,6 +274,10 @@ pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Val
 fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     let store = &ctx.store;
     match method {
+        "update.status" => Ok(ctx.updater.view(store, ctx.secrets.as_ref())),
+        "update.check" => Ok(ctx.updater.check(store, ctx.secrets.as_ref())),
+        "update.settings" => ctx.updater.set(store, ctx.secrets.as_ref(), p),
+        "update.install" => ctx.updater.install(ctx.secrets.as_ref()),
         "app.info" => {
             let migrated = store.migrate()?;
             Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "dataDir": store.root().display().to_string(), "migrated": migrated }))

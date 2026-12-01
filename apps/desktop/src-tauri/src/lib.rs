@@ -17,11 +17,19 @@ async fn rpc(ctx: tauri::State<'_, Arc<Ctx>>, method: String, params: Value) -> 
         .map_err(|e| json!({ "kind": "internal", "message": e.to_string() }))?
 }
 
-/// Only project pages; anything else from the page is refused
+/// After `update.install` handed the new version to the helper: quit, the helper installs it
+/// and starts the app again
+#[tauri::command]
+fn quit_for_update(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// Only Modrinth project pages and this build's release pages; anything else is refused
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://modrinth.com/") {
-        return Err("only Modrinth pages can be opened".into());
+    let releases = dp_core::app_update::release_page_prefix();
+    if !url.starts_with("https://modrinth.com/") && !releases.is_some_and(|p| url.starts_with(&p)) {
+        return Err("only Modrinth and release pages can be opened".into());
     }
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
@@ -36,8 +44,8 @@ pub fn run() {
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(Arc::new(Ctx::new(store)))
-        .invoke_handler(tauri::generate_handler![rpc, open_url])
+        .manage(Arc::new(Ctx::new(store).with_self_install()))
+        .invoke_handler(tauri::generate_handler![rpc, open_url, quit_for_update])
         .run(tauri::generate_context!())
         .expect("Dot Publisher failed to start");
 }

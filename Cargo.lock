@@ -988,11 +988,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dot-update"
+version = "0.1.0"
+source = "git+https://github.com/Doteuu-Graphics/Doteuu_Core?tag=v0.1.0#d2916562bbb4c48a8955af72e4e4d2ffa6eacdd0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "dp-core"
 version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "directories",
+ "dot-update",
  "hex",
  "keyring",
  "serde",

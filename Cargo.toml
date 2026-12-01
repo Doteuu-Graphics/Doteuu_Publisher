@@ -12,6 +12,8 @@ repository = "https://github.com/Doteuu-Graphics/Doteuu_Publisher"
 
 [workspace.dependencies]
 dp-core = { path = "crates/dp-core" }
+# Self-update from GitHub releases (Doteuu_Core, shared with the Server Engine and Launcher)
+dot-update = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 directories = "6"

@@ -6,6 +6,11 @@
 #
 # Repository settings (Settings → Secrets and variables → Actions):
 #   secrets.DP_GITHUB_CLIENT_ID   GitHub App client ID for "Sign in with GitHub" (not in the source)
+#   secrets.DP_UPDATE_TOKEN        optional, only for a PRIVATE repository: a fine-grained token with
+#                                 read-only Contents access to this repository, built into the app so
+#                                 it can see its own releases (anyone with the app can extract it)
+# The in-app updater looks at this repository's releases (DP_UPDATE_REPO = github.repository), so a
+# fork that runs this workflow updates from its own releases.
 #   vars.SIGNPATH_ORGANIZATION_ID SignPath organization; signing is skipped while this is empty
 #   vars.SIGNPATH_PROJECT_SLUG    SignPath project (e.g. Doteuu_Publisher)
 #   vars.SIGNPATH_POLICY_SLUG     signing policy (default: release-signing)
@@ -54,6 +59,9 @@ jobs:
       - name: Build installer (Tauri + NSIS)
         env:
           DP_GITHUB_CLIENT_ID: ${{ secrets.DP_GITHUB_CLIENT_ID }}
+          # where the app looks for its own updates (a fork: the fork)
+          DP_UPDATE_REPO: ${{ github.repository }}
+          DP_UPDATE_TOKEN: ${{ secrets.DP_UPDATE_TOKEN }}
         working-directory: apps/desktop
         run: npx tauri build
 
@@ -112,6 +120,9 @@ jobs:
           $v = '${{ steps.version.outputs.version }}'
           Copy-Item (Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName "dist/release/DotPublisher_${v}_x64-setup.exe"
           Copy-Item target/release/bundle/portable/*.zip dist/release/
+          # checksums for the in-app updater (it also accepts GitHub's own per-file digest)
+          $sums = Get-ChildItem dist/release -File | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+          [IO.File]::WriteAllLines((Join-Path $PWD 'dist/release/SHA256SUMS.txt'), [string[]]$sums)
           Get-ChildItem dist/release | ForEach-Object { "{0}  {1:N1} MB  {2}" -f $_.Name, ($_.Length / 1MB), (Get-AuthenticodeSignature $_.FullName).Status }
 
       - uses: actions/upload-artifact@v7

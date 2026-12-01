@@ -58,7 +58,7 @@
   let mode = $state<Mode>('pack');
   let out = $state('');
   let permission = $state(false);
-  let filter = $state<'all' | 'todo' | 'done'>('todo');
+  let filter = $state<'all' | 'todo' | 'done' | 'imported' | 'check'>('todo');
   let search = $state('');
   let page = $state(0);
   let dirty = $state(false);
@@ -103,6 +103,10 @@
     mode = r.unit?.mode ?? (packable ? 'pack' : scan?.patchAllowed ? 'patch' : 'data');
     out = r.unit?.out || (mode === 'data' ? c.dataPath : c.patchEntry);
     permission = r.unit?.permission ?? false;
+    importInfo = null;
+    importedKeys = new Set();
+    changedKeys = new Set();
+    aiNote = '';
     refilter('todo');
     dirty = false;
     saved = '';
@@ -149,6 +153,8 @@
     rows.filter((r) => {
       if (filter === 'todo' && doneKeys.has(r.key)) return false;
       if (filter === 'done' && !doneKeys.has(r.key)) return false;
+      if (filter === 'imported' && !importedKeys.has(r.key)) return false;
+      if (filter === 'check' && !placeholderProblem(r)) return false;
       if (!search) return true;
       const q = search.toLowerCase();
       return r.key.toLowerCase().includes(q) || r.source.toLowerCase().includes(q) || (values[r.key] ?? '').includes(search);
@@ -168,6 +174,128 @@
     ),
   );
   const translated = (o: Overview) => o.units.reduce((n, u) => n + u.translated, 0);
+
+  // ---- AI로 번역: 원본 받기 → AI에 맡기기 → 돌려받은 파일 올리기 → 확인·수정 → 저장 ----
+  interface Imported {
+    strings: Record<string, string>;
+    unchanged: string[];
+    unknown: string[];
+    missing: string[];
+  }
+  let importInput = $state<HTMLInputElement | null>(null);
+  let importInfo = $state<{ name: string; imported: number; changed: number; unchanged: number; unknown: number; missing: number } | null>(null);
+  let importedKeys = $state(new Set<string>());
+  let changedKeys = $state(new Set<string>());
+  let aiNote = $state('');
+
+  const FORMAT_NAME = { json: 'JSON', yaml: 'YAML', properties: 'Java properties' } as const;
+
+  function promptText(): string {
+    if (!selected || !candidate) return '';
+    const what = selected.target === CLIENT ? '모드' : '플러그인';
+    return [
+      `다음은 마인크래프트 ${what} "${selected.name}"의 언어 파일(${candidate.entry}, ${FORMAT_NAME[candidate.format]} 형식)입니다.`,
+      '안의 문장(값)만 자연스러운 한국어로 번역해 주세요.',
+      '',
+      '지켜 주세요:',
+      '- 키 이름, 파일 구조, 들여쓰기, 주석은 그대로 둡니다. 키를 번역하거나 빼거나 더하지 않습니다.',
+      '- 자리표시자와 서식 코드는 글자 하나 바꾸지 않고 그대로 둡니다. 예: %s %d %1$s %% {0} {player} §a &a &l <red> </red> <gradient:#fff:#000> \\n',
+      '- 자리표시자 순서는 한국어 어순에 맞게 바꿔도 되지만 개수는 같아야 합니다.',
+      '- 게임 용어는 마인크래프트 한국어판 공식 번역을 따릅니다(예: Creeper → 크리퍼, Nether → 네더, Enchantment → 마법 부여).',
+      '- 버튼·메뉴는 짧게, 안내 문장은 해요체로 씁니다.',
+      `- 설명 없이 파일 내용 전체만, 원본과 같은 ${FORMAT_NAME[candidate.format]} 형식으로 돌려주세요.`,
+    ].join('\n');
+  }
+
+  async function sourceFile(): Promise<{ fileName: string; text: string } | undefined> {
+    if (!selected || !candidate) return;
+    return app.run(() =>
+      call<{ fileName: string; text: string }>('l10n.source', {
+        projectId: p.id,
+        itemId: selected!.itemId,
+        target: selected!.target,
+        entry: candidate!.entry,
+      }),
+    );
+  }
+
+  async function downloadSource() {
+    const f = await sourceFile();
+    if (!f || !selected) return;
+    const safe = selected.name.replace(/[^\p{L}\p{N}._-]+/gu, '_');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([f.text], { type: 'text/plain;charset=utf-8' }));
+    a.download = `${safe}-${f.fileName}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    aiNote = `원본을 받았어요(${a.download}). AI에 안내문과 함께 주고, 돌려받은 내용을 파일로 저장해 올리세요.`;
+  }
+
+  async function copy(text: string, what: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      aiNote = `${what} 복사했어요. AI 대화창에 붙여 넣으세요.`;
+    } catch {
+      aiNote = '복사하지 못했어요. 원본 받기를 써 주세요.';
+    }
+  }
+
+  async function copyAll() {
+    const f = await sourceFile();
+    if (f) copy(`${promptText()}\n\n----- ${f.fileName} -----\n${f.text}`, '안내문과 원본을');
+  }
+
+  async function importFile(files: FileList | null) {
+    const file = files?.[0];
+    if (importInput) importInput.value = '';
+    if (!file || !selected || !candidate) return;
+    const text = await file.text();
+    const r = await app.run(() =>
+      call<Imported>('l10n.import', {
+        projectId: p.id,
+        itemId: selected!.itemId,
+        target: selected!.target,
+        entry: candidate!.entry,
+        text,
+      }),
+    );
+    if (!r) return;
+    const changed = new Set<string>();
+    for (const [k, v] of Object.entries(r.strings)) {
+      if ((values[k] ?? '') !== v) changed.add(k);
+      values[k] = v;
+    }
+    importedKeys = new Set(Object.keys(r.strings));
+    changedKeys = changed;
+    importInfo = {
+      name: file.name,
+      imported: importedKeys.size,
+      changed: changed.size,
+      unchanged: r.unchanged.length,
+      unknown: r.unknown.length,
+      missing: r.missing.length,
+    };
+    dirty = dirty || changed.size > 0;
+    aiNote = '';
+    refilter(rows.some((x) => importedKeys.has(x.key) && placeholderProblem(x)) ? 'check' : 'imported');
+  }
+
+  // 자리표시자·서식 코드: 원문과 번역의 개수가 같아야 한다
+  const TOKEN = /%(\d+\$)?[-#+0,(]*\d*(\.\d+)?[a-zA-Z%]|\{[^{}\s]*\}|[§&][0-9a-fk-orA-FK-OR]|<\/?[a-zA-Z_:#][^<>]*>|\\n/g;
+  const tokens = (s: string) => (s.match(TOKEN) ?? []).map((t) => t.replace(/^%\d+\$/, '%')).sort();
+  function placeholderProblem(r: Row): string | null {
+    const v = values[r.key];
+    if (!v?.trim()) return null;
+    const a = tokens(r.source);
+    const b = tokens(v);
+    if (a.join('\u0000') === b.join('\u0000')) return null;
+    const count = (list: string[]) => list.reduce<Record<string, number>>((m, t) => ((m[t] = (m[t] ?? 0) + 1), m), {});
+    const ca = count(a);
+    const cb = count(b);
+    const lost = Object.keys(ca).filter((t) => (cb[t] ?? 0) < ca[t]);
+    const added = Object.keys(cb).filter((t) => (ca[t] ?? 0) < cb[t]);
+    return [lost.length ? `빠짐: ${lost.join(' ')}` : '', added.length ? `더해짐: ${added.join(' ')}` : ''].filter(Boolean).join(' · ');
+  }
 </script>
 
 <div class="layout">
@@ -258,11 +386,48 @@
             </label>
           {/if}
 
+          <div class="ai">
+            <div class="row wrap">
+              <b>AI로 번역</b>
+              <span class="muted small grow">① 원본 받기 → ② ChatGPT·Claude 같은 AI에 안내문과 함께 주기 → ③ 돌려받은 파일 올리기 → ④ 확인·수정 후 저장</span>
+            </div>
+            <div class="row wrap">
+              <button onclick={downloadSource} disabled={app.busy}>원본 받기</button>
+              <button onclick={() => copy(promptText(), '안내문을')}>AI 안내문 복사</button>
+              <button onclick={copyAll} disabled={app.busy} title="작은 파일은 이것 하나로 대화창에 붙여 넣으면 돼요">안내문+원본 복사</button>
+              <span class="grow"></span>
+              <button class="primary" onclick={() => importInput?.click()} disabled={app.busy}>번역 파일 올리기</button>
+              <input
+                bind:this={importInput}
+                type="file"
+                accept=".json,.yml,.yaml,.properties,.lang,.txt"
+                hidden
+                onchange={(e) => importFile(e.currentTarget.files)}
+              />
+            </div>
+            {#if aiNote}<p class="small muted">{aiNote}</p>{/if}
+            {#if importInfo}
+              <p class="small note ok">
+                {importInfo.name}에서 번역 {importInfo.imported}줄을 가져왔어요(바뀐 줄 {importInfo.changed}).
+                {#if importInfo.unchanged}영어 그대로 {importInfo.unchanged}줄.{/if}
+                {#if importInfo.missing}파일에 없는 키 {importInfo.missing}개(번역 안 됨으로 남아요).{/if}
+                {#if importInfo.unknown}원본에 없는 키 {importInfo.unknown}개는 버렸어요.{/if}
+                아직 저장하지 않았어요 — 확인하고 고친 뒤 <b>저장</b>을 눌러 주세요.
+              </p>
+            {/if}
+          </div>
+
           <div class="row wrap tools">
             <div class="seg">
               <button class:on={filter === 'todo'} onclick={() => refilter('todo')}>번역 안 됨</button>
               <button class:on={filter === 'done'} onclick={() => refilter('done')}>번역됨</button>
               <button class:on={filter === 'all'} onclick={() => refilter('all')}>전체</button>
+              {#if importedKeys.size}
+                <button class:on={filter === 'imported'} onclick={() => refilter('imported')}>가져온 것 {importedKeys.size}</button>
+              {/if}
+              {#if rows.some((x) => placeholderProblem(x))}
+                <button class:on={filter === 'check'} onclick={() => refilter('check')} title="자리표시자·서식 코드가 원문과 다른 줄">확인 필요 {rows.filter((x) => placeholderProblem(x)).length}</button>
+              {/if}
             </div>
             <input class="grow" placeholder="찾기 (키·원문·번역)" bind:value={search} oninput={() => (page = 0)} />
             {#if rows.some((r) => r.existing)}<button onclick={fillExisting}>기존 한국어 채우기</button>{/if}
@@ -272,10 +437,12 @@
 
           <div class="rows">
             {#each pageRows as r (r.key)}
-              <div class="tr">
+              {@const problem = placeholderProblem(r)}
+              <div class="tr" class:changed={changedKeys.has(r.key)}>
                 <div class="src">
-                  <span class="mono key">{r.key}</span>
+                  <span class="mono key">{r.key}{#if changedKeys.has(r.key)} <span class="chip accent">가져옴</span>{/if}</span>
                   <span>{r.source}</span>
+                  {#if problem}<span class="chip warn" title="자리표시자·서식 코드가 원문과 달라요">{problem}</span>{/if}
                 </div>
                 <textarea
                   rows={Math.min(4, Math.max(1, Math.ceil(r.source.length / 60)))}
@@ -309,6 +476,20 @@
 </div>
 
 <style>
+  .ai {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--glass);
+  }
+  .ai p {
+    margin: 0;
+  }
+  .tr.changed {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
   .layout {
     display: grid;
     grid-template-columns: 280px 1fr;

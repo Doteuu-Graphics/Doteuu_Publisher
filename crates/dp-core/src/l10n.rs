@@ -1110,6 +1110,69 @@ pub fn editor(
     Ok((rows, unit))
 }
 
+// ---------------------------------------------------------------- AI-assisted translation
+
+/// The original language file as it is in the jar, to hand to a translator or an LLM
+pub fn source_file(project: &Project, project_dir: &Path, item_id: &str, target: &str, entry: &str) -> Result<(String, String)> {
+    let (_, placement) = find(project, item_id, target)?;
+    let jar = original(project_dir, placement.file.as_ref().ok_or_else(|| invalid("no file chosen"))?)?;
+    Format::of(entry).ok_or_else(|| invalid("not a text file"))?;
+    let text = read_entry(&jar, entry)?;
+    let name = entry.rsplit('/').next().unwrap_or(entry).to_owned();
+    Ok((name, text))
+}
+
+/// What a translated file brought back
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Imported {
+    /// key → translated text, only keys the original has and only non-empty values
+    pub strings: Map<String, Value>,
+    /// Keys whose text is still the same as the original (not translated)
+    pub unchanged: Vec<String>,
+    /// Keys in the uploaded file that the original does not have (ignored)
+    pub unknown: Vec<String>,
+    /// Keys of the original that the uploaded file does not have
+    pub missing: Vec<String>,
+}
+
+/// Drops a Markdown code fence an LLM may wrap the file in (```json … ```)
+fn strip_fence(text: &str) -> &str {
+    let t = text.trim();
+    let Some(rest) = t.strip_prefix("```") else { return text };
+    let body = rest.split_once('\n').map_or("", |(_, b)| b);
+    body.trim_end().strip_suffix("```").unwrap_or(body)
+}
+
+/// Reads an uploaded translation of `entry` (same format as the original) and matches it key by key
+pub fn import(project: &Project, project_dir: &Path, item_id: &str, target: &str, entry: &str, text: &str) -> Result<Imported> {
+    let (_, source) = source_file(project, project_dir, item_id, target, entry)?;
+    let format = Format::of(entry).ok_or_else(|| invalid("not a text file"))?;
+    match_translation(format, &source, text)
+}
+
+/// Matches an uploaded translation against the original text of the same format
+pub fn match_translation(format: Format, source: &str, text: &str) -> Result<Imported> {
+    let original = parse(format, source)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let uploaded = parse(format, strip_fence(text)).map_err(|e| invalid(format!("올린 파일을 {format:?} 형식으로 읽지 못했어요: {e}")))?;
+    let by_key: HashMap<&str, &str> = uploaded.iter().map(|r| (r.key.as_str(), r.source.as_str())).collect();
+    let known: std::collections::HashSet<&str> = original.iter().map(|r| r.key.as_str()).collect();
+    let mut out = Imported { strings: Map::new(), unchanged: Vec::new(), unknown: Vec::new(), missing: Vec::new() };
+    for row in &original {
+        match by_key.get(row.key.as_str()) {
+            None => out.missing.push(row.key.clone()),
+            Some(v) if v.trim().is_empty() => out.missing.push(row.key.clone()),
+            Some(v) if *v == row.source => out.unchanged.push(row.key.clone()),
+            Some(v) => {
+                out.strings.insert(row.key.clone(), Value::String((*v).to_owned()));
+            }
+        }
+    }
+    out.unknown = uploaded.iter().filter(|r| !known.contains(r.key.as_str())).map(|r| r.key.clone()).collect();
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- publish
 
 /// What localization adds to a publish
@@ -1368,5 +1431,24 @@ mod tests {
         assert!(license_allows_patch(Some("MIT")));
         assert!(!license_allows_patch(Some("LicenseRef-All-Rights-Reserved")));
         assert!(!license_allows_patch(None));
+    }
+
+    #[test]
+    fn an_llm_translation_is_matched_key_by_key() {
+        let src = r#"{"a":"Hello %s","b":"World","c":"Exit"}"#;
+        // fenced like a chat answer, one key left in English, one extra, one missing
+        let back = "```json\n{\"a\":\"안녕 %s\",\"b\":\"World\",\"x\":\"?\"}\n```\n";
+        let m = match_translation(Format::Json, src, back).unwrap();
+        assert_eq!(m.strings, serde_json::from_str::<Map<String, Value>>(r#"{"a":"안녕 %s"}"#).unwrap());
+        assert_eq!(m.unchanged, ["b"]);
+        assert_eq!(m.unknown, ["x"]);
+        assert_eq!(m.missing, ["c"]);
+
+        let yml = "prefix: '&aShop'\nmessages:\n  bye: Bye\n";
+        let back = "prefix: '&a상점'\nmessages:\n  bye: 잘 가요\n";
+        let m = match_translation(Format::Yaml, yml, back).unwrap();
+        assert_eq!(m.strings.len(), 2);
+        assert_eq!(m.strings["messages.bye"], "잘 가요");
+        assert!(match_translation(Format::Json, src, "not json").is_err());
     }
 }

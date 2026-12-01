@@ -1168,6 +1168,39 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let dir = store.project_dir(&project.id)?;
             Ok(to(&crate::l10n::save(&project, &dir, &q.item_id, &q.target, q.unit)?))
         }
+        "l10n.source" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                target: String,
+                entry: String,
+            }
+            let q: Q = params(p)?;
+            let project = store.load(&q.project_id)?;
+            let dir = store.project_dir(&project.id)?;
+            let (name, text) = crate::l10n::source_file(&project, &dir, &q.item_id, &q.target, &q.entry)?;
+            Ok(json!({ "fileName": name, "text": text }))
+        }
+        "l10n.import" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                target: String,
+                entry: String,
+                text: String,
+            }
+            let q: Q = params(p)?;
+            if q.text.len() > 8 * 1024 * 1024 {
+                return Err(invalid("8MB보다 작은 파일만 올릴 수 있어요"));
+            }
+            let project = store.load(&q.project_id)?;
+            let dir = store.project_dir(&project.id)?;
+            Ok(to(&crate::l10n::import(&project, &dir, &q.item_id, &q.target, &q.entry, &q.text)?))
+        }
         "l10n.remove" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]

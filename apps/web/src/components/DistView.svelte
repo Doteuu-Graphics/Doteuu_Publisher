@@ -32,6 +32,29 @@
     });
   }
 
+  /** 다른 프로젝트로 옮기기: 서버 폴더(모드·공지·한글화)는 그대로, 두 프로젝트의 런처 목록은 다음 게시 때 바뀐다 */
+  let moving = $state<string | null>(null);
+  let moveTo = $state('');
+  const others = $derived(app.dists.filter((x) => x.id !== d.id));
+
+  function startMove(id: string) {
+    moving = moving === id ? null : id;
+    moveTo = others[0]?.id ?? '';
+  }
+
+  async function moveServer(id: string, name: string) {
+    const to = others.find((x) => x.id === moveTo);
+    if (!to) return;
+    if (!confirm(`${name} 서버를 ${to.name} 프로젝트로 옮길까요?
+모드·플러그인·공지·한글화는 그대로 따라가요. 두 프로젝트 모두 다시 게시해야 런처 목록이 바뀌어요.`)) return;
+    await app.run(async () => {
+      await call('projects.move', { projectId: id, toDistId: to.id });
+      moving = null;
+      await app.loadList();
+      await app.openDist(d.id);
+    });
+  }
+
   function move(i: number, by: number) {
     const list = [...d.servers];
     const j = i + by;
@@ -68,6 +91,15 @@
           <button class="icon-btn" title="아래로" disabled={i === servers.length - 1} onclick={() => move(i, 1)}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6" /></svg>
           </button>
+          <button
+            class="icon-btn"
+            class:on={moving === s.id}
+            title={others.length ? '다른 프로젝트로 옮기기' : '옮겨 갈 다른 프로젝트가 없어요'}
+            disabled={app.busy || !others.length}
+            onclick={() => startMove(s.id)}
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+          </button>
           <button class="icon-btn" title="복제" disabled={app.busy} onclick={() => duplicate(s.id, s.name)}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>
           </button>
@@ -75,6 +107,19 @@
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
           </button>
         </div>
+        {#if moving === s.id}
+          <div class="item-row move-row">
+            <div class="text">
+              <span class="title">옮겨 갈 프로젝트</span>
+              <span class="desc">두 프로젝트 모두 다시 게시하면 런처에 반영돼요</span>
+            </div>
+            <select bind:value={moveTo}>
+              {#each others as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
+            </select>
+            <button class="primary" disabled={app.busy || !moveTo} onclick={() => moveServer(s.id, s.name)}>옮기기</button>
+            <button disabled={app.busy} onclick={() => (moving = null)}>취소</button>
+          </div>
+        {/if}
       {/each}
       <button class="item-row add" onclick={() => (app.view = 'new-server')}>
         <span class="badge plus">+</span>
@@ -97,6 +142,20 @@
   }
   .meta {
     font-size: 13px;
+  }
+  .icon-btn.on {
+    color: var(--accent-ink);
+    background: var(--accent-soft);
+  }
+  .move-row {
+    background: var(--surface-2);
+  }
+  .move-row .text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
   }
   .hint {
     font-weight: 400;

@@ -965,6 +965,39 @@ fn unit_path(project_dir: &Path, item_id: &str, target: &str) -> Result<PathBuf>
         .join(format!("{target}.json")))
 }
 
+/// Translation files of every item kept for one server (`translations/<item>/<target>.json`)
+fn target_files(project_dir: &Path, target: &str) -> Vec<PathBuf> {
+    let name = format!("{target}.json");
+    std::fs::read_dir(project_dir.join(TRANSLATIONS_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join(&name))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+/// A new server starts with the translations of the one it copies
+pub fn copy_target(project_dir: &Path, from: &str, to: &str) -> Result<()> {
+    crate::project::check_id(to, "target")?;
+    for path in target_files(project_dir, from) {
+        let dest = path.with_file_name(format!("{to}.json"));
+        std::fs::copy(&path, &dest).map_err(io("copy", &path))?;
+    }
+    Ok(())
+}
+
+/// Translations of a server taken out of the project
+pub fn drop_target(project_dir: &Path, target: &str) -> Result<()> {
+    for path in target_files(project_dir, target) {
+        std::fs::remove_file(&path).map_err(io("remove", &path))?;
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir(dir); // only when nothing else is left
+        }
+    }
+    Ok(())
+}
+
 pub fn units(project_dir: &Path, item_id: &str, target: &str) -> Result<Vec<Unit>> {
     let path = unit_path(project_dir, item_id, target)?;
     match std::fs::read(&path) {

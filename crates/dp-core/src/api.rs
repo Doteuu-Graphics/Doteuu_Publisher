@@ -398,7 +398,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             }
             let q: Q = params(p)?;
             let old = store.load_dist(&q.dist.id)?; // must exist: ids are not renamed by saving
-            // servers move between projects only by creating them inside one
+            // servers move between projects with projects.move, not by saving
             if let Some(s) = q.dist.servers.iter().find(|s| !old.servers.contains(s)) {
                 return Err(invalid(format!("server {s} is not in this project")));
             }
@@ -617,6 +617,112 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             dist.servers.push(copy.id.clone());
             store.save_dist(&dist)?;
             Ok(to(&copy))
+        }
+        "projects.move" => {
+            // a server changes project: the launcher list of both changes at their next publish
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                to_dist_id: String,
+            }
+            let q: Q = params(p)?;
+            store.load(&q.project_id)?;
+            let mut to_dist = store.load_dist(&q.to_dist_id)?;
+            let mut from = store
+                .dist_of(&q.project_id)
+                .ok_or_else(|| invalid(format!("server {} is not in any project", q.project_id)))?;
+            if from.id == to_dist.id {
+                return Err(invalid(format!("server {} is already in {}", q.project_id, to_dist.id)));
+            }
+            from.servers.retain(|s| s != &q.project_id);
+            to_dist.servers.push(q.project_id.clone());
+            // the old one first: a server is in one project at most
+            store.save_dist(&from)?;
+            store.save_dist(&to_dist)?;
+            Ok(json!({ "from": from, "to": to_dist }))
+        }
+        "targets.add" => {
+            // one more Paper backend behind the network's proxy
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                id: String,
+                name: String,
+                software: crate::project::Software,
+                /// Backend whose files, folder rules and translations the new one starts with
+                #[serde(default)]
+                copy_from: Option<String>,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            if project.proxy().is_none() {
+                return Err(invalid("only a network project has backends"));
+            }
+            let id = q.id.trim().to_owned();
+            let mut target = crate::project::Target {
+                id: id.clone(),
+                name: q.name.trim().to_owned(),
+                role: crate::project::Role::Backend,
+                software: q.software,
+                managed: Vec::new(),
+            };
+            if target.name.is_empty() {
+                target.name = id.clone();
+            }
+            if let Some(from) = &q.copy_from {
+                let src = project
+                    .target(from)
+                    .filter(|t| t.role == crate::project::Role::Backend)
+                    .ok_or_else(|| invalid(format!("no backend {from} to copy")))?;
+                target.managed = src.managed.clone();
+                for item in &mut project.items {
+                    let copies: Vec<_> = item
+                        .placements
+                        .iter()
+                        .filter(|pl| &pl.target == from)
+                        .map(|pl| crate::project::Placement { target: id.clone(), ..pl.clone() })
+                        .collect();
+                    item.placements.extend(copies);
+                }
+            }
+            project.targets.push(target);
+            project.validate()?;
+            if let Some(from) = &q.copy_from {
+                crate::l10n::copy_target(&store.project_dir(&project.id)?, from, &id)?;
+            }
+            store.save(&project)?;
+            Ok(to(&project))
+        }
+        "targets.remove" => {
+            // a backend leaves the network with its files and translations; the proxy stays
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                target_id: String,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            match project.target(&q.target_id).map(|t| t.role) {
+                Some(crate::project::Role::Backend) => {}
+                Some(_) => return Err(invalid("only a backend can be taken out")),
+                None => return Err(Error::NotFound(format!("server {}", q.target_id))),
+            }
+            if project.targets.iter().filter(|t| t.role == crate::project::Role::Backend).count() < 2 {
+                return Err(invalid("a network keeps at least one backend"));
+            }
+            project.targets.retain(|t| t.id != q.target_id);
+            for item in &mut project.items {
+                item.placements.retain(|pl| pl.target != q.target_id);
+            }
+            // items that were only on that server go with it
+            project.items.retain(|i| !i.placements.is_empty());
+            project.validate()?;
+            store.save(&project)?;
+            crate::l10n::drop_target(&store.project_dir(&project.id)?, &q.target_id)?;
+            Ok(to(&project))
         }
         "dists.delete" => {
             let q: ByDist = params(p)?;
@@ -1532,6 +1638,78 @@ mod tests {
         let patched = out.patched.get(&(item.to_owned(), "client".to_owned())).expect("patched jar");
         assert!(crate::l10n::read_entry(patched, "assets/hud/lang/ko_kr.json").unwrap().contains("초당 프레임"));
         assert!(crate::l10n::read_entry(patched, "fabric.mod.json").is_ok());
+    }
+
+    #[test]
+    fn servers_move_between_projects_and_backends_come_and_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "도트" })).unwrap();
+        call(&ctx, "dists.create", json!({ "id": "other", "name": "다른 곳" })).unwrap();
+        call(&ctx, "projects.create", single("solo")).unwrap();
+        // moving
+        assert!(call(&ctx, "projects.move", json!({ "projectId": "solo", "toDistId": "dot" })).is_err());
+        let r = call(&ctx, "projects.move", json!({ "projectId": "solo", "toDistId": "other" })).unwrap();
+        assert_eq!((r["from"]["servers"].clone(), r["to"]["servers"].clone()), (json!([]), json!(["solo"])));
+        assert_eq!(ctx.store.dist_of("solo").unwrap().id, "other");
+        assert!(call(&ctx, "projects.move", json!({ "projectId": "nope", "toDistId": "dot" })).is_err());
+        // a single server has no backends
+        let paper = json!({ "name": "paper", "version": "26.3" });
+        assert!(call(&ctx, "targets.add", json!({ "projectId": "solo", "id": "b", "name": "B", "software": paper })).is_err());
+
+        let net = json!({
+            "distId": "dot", "id": "net", "name": "네트워크", "minecraft": "26.3", "address": { "host": "play.example.com" },
+            "layout": { "kind": "network", "proxyVersion": "3.4.0", "backends": [
+                { "id": "lobby", "name": "로비", "software": paper }
+            ] }
+        });
+        call(&ctx, "projects.create", net).unwrap();
+        let mut project = ctx.store.load("net").unwrap();
+        project.targets.iter_mut().find(|t| t.id == "lobby").unwrap().managed = vec!["plugins".into()];
+        let place = |target: &str| crate::project::Placement {
+            target: target.into(),
+            path: "plugins/x.jar".into(),
+            sync: Default::default(),
+            group: None,
+            file: None,
+        };
+        let local = |id: &str, places: Vec<crate::project::Placement>| crate::project::Item {
+            id: id.into(),
+            name: id.into(),
+            source: ItemSource::Local { path: "jars/x.jar".into(), version: None, mod_id: None },
+            placements: places,
+            notes: Vec::new(),
+        };
+        project.items = vec![local("local:jars/x.jar", vec![place("lobby")]), local("local:jars/p.jar", vec![place("proxy")])];
+        ctx.store.save(&project).unwrap();
+        let dir = ctx.store.project_dir("net").unwrap();
+        let unit_dir = dir.join(crate::l10n::TRANSLATIONS_DIR).join("local_jars_x.jar");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        std::fs::write(unit_dir.join("lobby.json"), r#"{"units":[]}"#).unwrap();
+
+        // adding, copying the lobby
+        let bad = json!({ "projectId": "net", "id": "proxy", "name": "x", "software": paper });
+        assert!(call(&ctx, "targets.add", bad).is_err());
+        let velocity = json!({ "projectId": "net", "id": "v2", "name": "x", "software": { "name": "velocity", "version": "3.4.0" } });
+        assert!(call(&ctx, "targets.add", velocity).is_err());
+        let p = call(&ctx, "targets.add", json!({ "projectId": "net", "id": "survival", "name": "야생", "software": paper, "copyFrom": "lobby" })).unwrap();
+        let survival = p["targets"].as_array().unwrap().iter().find(|t| t["id"] == "survival").unwrap().clone();
+        assert_eq!((survival["role"].as_str(), survival["managed"].clone()), (Some("backend"), json!(["plugins"])));
+        let x = p["items"].as_array().unwrap().iter().find(|i| i["id"] == "local:jars/x.jar").unwrap().clone();
+        assert_eq!(x["placements"].as_array().unwrap().len(), 2);
+        assert!(unit_dir.join("survival.json").is_file());
+        call(&ctx, "targets.add", json!({ "projectId": "net", "id": "empty", "name": "", "software": paper })).unwrap();
+
+        // removing
+        assert!(call(&ctx, "targets.remove", json!({ "projectId": "net", "targetId": "proxy" })).is_err());
+        call(&ctx, "targets.remove", json!({ "projectId": "net", "targetId": "lobby" })).unwrap();
+        let p = call(&ctx, "targets.remove", json!({ "projectId": "net", "targetId": "survival" })).unwrap();
+        // the item only those two had is gone, the proxy's stays
+        let ids: Vec<_> = p["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect();
+        assert_eq!(ids, [json!("local:jars/p.jar")]);
+        assert!(!unit_dir.exists());
+        // the last backend stays
+        assert!(call(&ctx, "targets.remove", json!({ "projectId": "net", "targetId": "empty" })).is_err());
     }
 
     #[test]

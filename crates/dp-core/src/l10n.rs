@@ -36,6 +36,26 @@ const MAX_JAR: u64 = 512 * 1024 * 1024;
 
 // ---------------------------------------------------------------- download cache
 
+/// The jar a placement puts in: the Modrinth file (cached, checked) or a jar the admin put in
+/// themselves ("내 파일 넣기", `files/jars/…`)
+pub fn item_jar(project_dir: &Path, item: &crate::project::Item, placement: &Placement) -> Result<Vec<u8>> {
+    if let Some(file) = &placement.file {
+        return original(project_dir, file);
+    }
+    match &item.source {
+        ItemSource::Local { path, .. } if path.to_ascii_lowercase().ends_with(".jar") => {
+            check_path(path).map_err(invalid)?;
+            let src = project_dir.join(crate::store::FILES_DIR).join(path);
+            let meta = std::fs::metadata(&src).map_err(|_| Error::NotFound(format!("files/{path}")))?;
+            if meta.len() > MAX_JAR {
+                return Err(invalid(format!("{path} is too large")));
+            }
+            std::fs::read(&src).map_err(io("read", &src))
+        }
+        _ => Err(invalid("no file chosen")),
+    }
+}
+
 /// The original file, from `<project>/.cache/files/` or downloaded and checked (size, sha512)
 pub fn original(project_dir: &Path, f: &RemoteFile) -> Result<Vec<u8>> {
     if f.sha512.len() != 128 || !f.sha512.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -973,8 +993,7 @@ fn write_units(project_dir: &Path, item_id: &str, target: &str, units: Vec<Unit>
 /// Checks and stores one unit (replacing the one for the same entry)
 pub fn save(project: &Project, project_dir: &Path, item_id: &str, target: &str, mut unit: Unit) -> Result<Unit> {
     let (item, placement) = find(project, item_id, target)?;
-    let file = placement.file.as_ref().ok_or_else(|| invalid("no file chosen"))?;
-    let jar = original(project_dir, file)?;
+    let jar = item_jar(project_dir, item, placement)?;
     let text = read_entry(&jar, &unit.entry)?;
     let keys: std::collections::HashSet<String> = parse(unit.format, &text)?.into_iter().map(|r| r.key).collect();
     unit.strings
@@ -1074,11 +1093,8 @@ pub fn editor(
     target: &str,
     entry: &str,
 ) -> Result<(Vec<EditorRow>, Option<Unit>)> {
-    let (_, placement) = find(project, item_id, target)?;
-    let jar = original(
-        project_dir,
-        placement.file.as_ref().ok_or_else(|| invalid("no file chosen"))?,
-    )?;
+    let (item, placement) = find(project, item_id, target)?;
+    let jar = item_jar(project_dir, item, placement)?;
     let format = Format::of(entry).ok_or_else(|| invalid("not a text file"))?;
     let rows = parse(format, &read_entry(&jar, entry)?)?;
     let info = scan(&jar)?;
@@ -1114,8 +1130,8 @@ pub fn editor(
 
 /// The original language file as it is in the jar, to hand to a translator or an LLM
 pub fn source_file(project: &Project, project_dir: &Path, item_id: &str, target: &str, entry: &str) -> Result<(String, String)> {
-    let (_, placement) = find(project, item_id, target)?;
-    let jar = original(project_dir, placement.file.as_ref().ok_or_else(|| invalid("no file chosen"))?)?;
+    let (item, placement) = find(project, item_id, target)?;
+    let jar = item_jar(project_dir, item, placement)?;
     Format::of(entry).ok_or_else(|| invalid("not a text file"))?;
     let text = read_entry(&jar, entry)?;
     let name = entry.rsplit('/').next().unwrap_or(entry).to_owned();
@@ -1202,8 +1218,7 @@ pub fn output(project: &Project, project_dir: &Path) -> std::result::Result<Outp
             if list.is_empty() {
                 continue;
             }
-            let Some(file) = &p.file else { continue };
-            let jar = match original(project_dir, file) {
+            let jar = match item_jar(project_dir, item, p) {
                 Ok(j) => j,
                 Err(e) => {
                     problems.push((

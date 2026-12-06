@@ -21,6 +21,8 @@
     license?: string;
     patchAllowed: boolean;
     units: UnitSummary[];
+    /** "내 파일 넣기"로 넣은 jar */
+    own?: boolean;
   }
   interface Candidate {
     entry: string;
@@ -302,7 +304,7 @@
   <aside class="glass list">
     {#each groups as g (g[0].itemId)}
       <div class="entry" class:active={selected?.itemId === g[0].itemId}>
-        <button class="name" onclick={() => pick(g[0])}>{g[0].name}</button>
+        <button class="name" onclick={() => pick(g[0])}>{g[0].name}{#if g[0].own} <span class="chip" title="직접 넣은 jar: 라이선스를 알 수 없어 '파일에 직접'은 재배포 허락을 확인해야 해요">내 파일</span>{/if}</button>
         <div class="targets">
           {#each g as o (o.target)}
             <button

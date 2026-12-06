@@ -1077,21 +1077,28 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let dir = store.project_dir(&project.id)?;
             let mut list = Vec::new();
             for item in &project.items {
-                let ItemSource::Modrinth { license, .. } = &item.source else {
-                    continue;
+                // Modrinth jars, and jars the admin put in themselves (files/jars/, no known license)
+                let (license, own_version) = match &item.source {
+                    ItemSource::Modrinth { license, .. } => (license.clone(), None),
+                    ItemSource::Local { path, version, .. } if path.starts_with("jars/") && path.to_ascii_lowercase().ends_with(".jar") => {
+                        (None, Some(version.clone().unwrap_or_default()))
+                    }
+                    ItemSource::Local { .. } => continue,
                 };
                 for pl in &item.placements {
-                    let Some(file) = &pl.file else { continue };
-                    if !file.filename.to_ascii_lowercase().ends_with(".jar") {
-                        continue;
-                    }
+                    let version = match (&pl.file, &own_version) {
+                        (Some(file), _) if file.filename.to_ascii_lowercase().ends_with(".jar") => file.version_number.clone(),
+                        (None, Some(v)) => v.clone(),
+                        _ => continue,
+                    };
                     let units: Vec<Value> = crate::l10n::units(&dir, &item.id, &pl.target)?
                         .iter()
                         .map(|u| json!({ "entry": u.entry, "mode": u.mode, "out": u.out, "translated": u.strings.len() }))
                         .collect();
                     list.push(json!({
-                        "itemId": item.id, "name": item.name, "target": pl.target, "version": file.version_number,
+                        "itemId": item.id, "name": item.name, "target": pl.target, "version": version,
                         "license": license, "patchAllowed": crate::l10n::license_allows_patch(license.as_deref()), "units": units,
+                        "own": own_version.is_some(),
                     }));
                 }
             }
@@ -1126,8 +1133,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 store.save(&project)?;
             }
             let (item, placement) = crate::l10n::find(&project, &q.item_id, &q.target)?;
-            let file = placement.file.as_ref().ok_or_else(|| invalid("no file chosen"))?;
-            let jar = crate::l10n::original(&dir, file)?;
+            let jar = crate::l10n::item_jar(&dir, item, placement)?;
             let info = crate::l10n::scan(&jar)?;
             let license = match &item.source {
                 ItemSource::Modrinth { license, .. } => license.clone(),
@@ -1483,6 +1489,49 @@ mod tests {
             web: base.into(),
         };
         ctx
+    }
+
+    #[test]
+    fn own_jars_can_be_translated_too() {
+        use base64::Engine as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "도트" })).unwrap();
+        let mut p = single("solo");
+        p["loader"] = json!({ "type": "fabric", "version": "0.20.1" });
+        call(&ctx, "projects.create", p).unwrap();
+        let bytes = crate::jar::tests::jar(&[
+            ("fabric.mod.json", r#"{"id":"hud","name":"Mini HUD","version":"2.0","environment":"client"}"#),
+            ("assets/hud/lang/en_us.json", r#"{"hud.fps":"FPS: %s","hud.title":"Mini HUD"}"#),
+        ]);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        call(&ctx, "items.addJar", json!({ "projectId": "solo", "fileName": "hud-2.0.jar", "base64": b64 })).unwrap();
+        let item = "local:jars/hud-2.0.jar";
+
+        let overview = call(&ctx, "l10n.overview", json!({ "projectId": "solo" })).unwrap();
+        let own = overview.as_array().unwrap().iter().find(|o| o["itemId"] == item).unwrap();
+        assert_eq!((own["version"].as_str(), own["own"].as_bool()), (Some("2.0"), Some(true)));
+        let scan = call(&ctx, "l10n.scan", json!({ "projectId": "solo", "itemId": item, "target": "client" })).unwrap();
+        let entry = scan["info"]["candidates"][0]["entry"].as_str().unwrap().to_owned();
+        assert_eq!(entry, "assets/hud/lang/en_us.json");
+        let at = json!({ "projectId": "solo", "itemId": item, "target": "client", "entry": entry });
+        let src = call(&ctx, "l10n.source", at.clone()).unwrap();
+        assert!(src["text"].as_str().unwrap().contains("FPS: %s"));
+        let mut q = at.clone();
+        q["text"] = json!(r#"{"hud.fps":"초당 프레임: %s","hud.title":"Mini HUD"}"#);
+        let imported = call(&ctx, "l10n.import", q).unwrap();
+        assert_eq!(imported["strings"], json!({ "hud.fps": "초당 프레임: %s" }));
+        // no known license: writing into a copy needs the admin's word
+        let mut unit = json!({ "entry": entry, "format": "json", "mode": "patch", "out": "assets/hud/lang/ko_kr.json", "permission": false, "strings": imported["strings"] });
+        assert!(call(&ctx, "l10n.save", json!({ "projectId": "solo", "itemId": item, "target": "client", "unit": unit.clone() })).is_err());
+        unit["permission"] = json!(true);
+        call(&ctx, "l10n.save", json!({ "projectId": "solo", "itemId": item, "target": "client", "unit": unit })).unwrap();
+        // publishing writes the Korean into a copy of the own jar
+        let project = ctx.store.load("solo").unwrap();
+        let out = crate::l10n::output(&project, &ctx.store.project_dir("solo").unwrap()).unwrap_or_else(|p| panic!("{p:?}"));
+        let patched = out.patched.get(&(item.to_owned(), "client".to_owned())).expect("patched jar");
+        assert!(crate::l10n::read_entry(patched, "assets/hud/lang/ko_kr.json").unwrap().contains("초당 프레임"));
+        assert!(crate::l10n::read_entry(patched, "fabric.mod.json").is_ok());
     }
 
     #[test]

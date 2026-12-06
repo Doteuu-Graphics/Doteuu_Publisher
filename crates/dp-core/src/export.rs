@@ -252,7 +252,10 @@ fn entry(
             check_path(path).map_err(invalid)?;
             let src = project_dir.join(FILES_DIR).join(path);
             let meta = std::fs::metadata(&src).map_err(|_| invalid(format!("{FILES_DIR}/{path} is missing")))?;
-            let (bytes, unpacked) = if meta.is_dir() {
+            let (bytes, unpacked) = if let Some(bytes) = patched {
+                // an own jar with Korean written into it (license confirmed when saved, crate::l10n)
+                (bytes.clone(), None)
+            } else if meta.is_dir() {
                 let (b, total) = pack_folder(&src)?;
                 (b, Some(total))
             } else {
@@ -275,9 +278,12 @@ fn entry(
             );
             m.insert(
                 "meta".into(),
-                match version {
-                    Some(v) => json!({ "name": truncate(name, 100), "version": truncate(v, 64) }),
-                    None => json!({ "name": truncate(name, 100) }),
+                {
+                    let shown = if patched.is_some() { format!("{name} (한국어)") } else { name.to_owned() };
+                    match version {
+                        Some(v) => json!({ "name": truncate(&shown, 100), "version": truncate(v, 64) }),
+                        None => json!({ "name": truncate(&shown, 100) }),
+                    }
                 },
             );
             object = Some((sha, bytes));

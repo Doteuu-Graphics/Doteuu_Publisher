@@ -32,6 +32,22 @@ export async function call<T = unknown>(method: string, params: Record<string, u
   return body.result as T;
 }
 
+/**
+ * 글자 파일 저장: 데스크톱 앱은 "다른 이름으로 저장" 창, 브라우저 개발 모드는 내려받기.
+ * 저장한 경로(브라우저는 파일 이름)를, 취소하면 null을 돌려준다.
+ */
+export async function saveText(name: string, text: string): Promise<string | null> {
+  if (inTauri) return invoke<string | null>('save_text', { name, text });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  return name;
+}
+
 /** Modrinth 페이지를 시스템 브라우저로 연다 */
 export async function openUrl(url: string) {
   if (inTauri) await invoke('open_url', { url });

@@ -17,6 +17,8 @@ dp-core.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+# "다른 이름으로 저장" window for files the page makes (language file for an AI, launcher.json)
+tauri-plugin-dialog = "2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

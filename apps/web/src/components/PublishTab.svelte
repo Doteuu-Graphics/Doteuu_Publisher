@@ -1,7 +1,7 @@
 <script lang="ts">
   // 프로젝트 게시: 모든 서버의 명세 + 공지 + distribution.json 하나
   import { onMount } from 'svelte';
-  import { call, type DistProblem, type DistPublished, type Uploaded } from '../lib/api';
+  import { call, saveText, type DistProblem, type DistPublished, type Uploaded } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const d = $derived(app.dist!);
@@ -128,15 +128,8 @@
   }
 
   /** 런처 exe 옆에 두면 플레이어가 주소를 넣지 않아도 되는 파일 */
-  function downloadLauncherConfig(url: string) {
-    const blob = new Blob([`${JSON.stringify({ distribution: url }, null, 2)}\n`], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'launcher.json';
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  async function downloadLauncherConfig(url: string) {
+    await saveText('launcher.json', `${JSON.stringify({ distribution: url }, null, 2)}\n`);
   }
 
   async function copy(text: string) {

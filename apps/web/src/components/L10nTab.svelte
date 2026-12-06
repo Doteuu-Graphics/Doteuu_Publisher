@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { call, CLIENT, targetName } from '../lib/api';
+  import { call, CLIENT, saveText, targetName } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -223,12 +223,12 @@
     const f = await sourceFile();
     if (!f || !selected) return;
     const safe = selected.name.replace(/[^\p{L}\p{N}._-]+/gu, '_');
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([f.text], { type: 'text/plain;charset=utf-8' }));
-    a.download = `${safe}-${f.fileName}`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-    aiNote = `원본을 받았어요(${a.download}). AI에 안내문과 함께 주고, 돌려받은 내용을 파일로 저장해 올리세요.`;
+    try {
+      const where = await saveText(`${safe}-${f.fileName}`, f.text);
+      if (where) aiNote = `원본을 저장했어요: ${where}. AI에 안내문과 함께 주고, 돌려받은 내용을 파일로 저장해 올리세요.`;
+    } catch (e) {
+      aiNote = `저장하지 못했어요: ${e instanceof Error ? e.message : String(e)}. 안내문+원본 복사를 써 주세요.`;
+    }
   }
 
   async function copy(text: string, what: string) {

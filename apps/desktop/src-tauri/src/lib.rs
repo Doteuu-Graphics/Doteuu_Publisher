@@ -17,6 +17,30 @@ async fn rpc(ctx: tauri::State<'_, Arc<Ctx>>, method: String, params: Value) -> 
         .map_err(|e| json!({ "kind": "internal", "message": e.to_string() }))?
 }
 
+/// "다른 이름으로 저장": a text file the page made (a language file to translate, launcher.json).
+/// The admin picks where; `None` when they cancel. Only a file name is suggested, never a folder.
+#[tauri::command]
+async fn save_text(app: tauri::AppHandle, name: String, text: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " ._-()[]".contains(c) { c } else { '_' })
+        .take(120)
+        .collect();
+    let name = if name.trim_matches(['.', ' ']).is_empty() { "file.txt".to_owned() } else { name };
+    // the dialog blocks: keep it off the main thread
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = app.dialog().file().set_file_name(&name).blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// After `update.install` handed the new version to the helper: quit, the helper installs it
 /// and starts the app again
 #[tauri::command]
@@ -44,8 +68,9 @@ pub fn run() {
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Ctx::new(store).with_self_install()))
-        .invoke_handler(tauri::generate_handler![rpc, open_url, quit_for_update])
+        .invoke_handler(tauri::generate_handler![rpc, open_url, quit_for_update, save_text])
         .run(tauri::generate_context!())
         .expect("Dot Publisher failed to start");
 }

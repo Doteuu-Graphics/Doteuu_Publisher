@@ -1,142 +1,51 @@
 //! Manifest rules the Publisher must never break (MANIFEST_V1 §2.4, §5.3, §5.5, §6.3).
 //!
-//! Readers (launcher, engine) check the same rules and refuse the whole manifest, so a mistake
-//! here would only show up on players' PCs. To move into Core's `dot-manifest` crate once Core is
-//! public (PUBLISHER_PLAN §7).
+//! Readers (launcher, engine) refuse the whole manifest when a rule is broken, so a mistake here
+//! would only show up on players' PCs. The rules come from Doteuu_Core `dot-manifest`, the same
+//! code the Server Engine and the Launcher check with; this file words them for the Publisher's
+//! screens.
+
+use dot_manifest::{PathProblem, Reserved};
 
 use crate::project::SoftwareName;
 
-const WINDOWS_RESERVED: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
-    "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
+pub use dot_manifest::{overlap, pattern_matches};
 
-/// §2.4
+/// §2.4 (a file path: no `*`)
 pub fn check_path(path: &str) -> Result<(), String> {
-    if path.is_empty() || path.len() > 1024 {
-        return Err(format!("경로 길이가 맞지 않아요: {path:?}"));
-    }
-    if path.contains('\\') || path.contains(':') || path.starts_with('/') {
-        return Err(format!("경로에 \\ 나 : 를 쓰거나 / 로 시작할 수 없어요: {path:?}"));
-    }
-    for seg in path.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.len() > 255 {
-            return Err(format!("경로 조각이 잘못됐어요: {path:?}"));
-        }
-        if seg.ends_with(' ') || seg.ends_with('.') {
-            return Err(format!("경로 조각이 공백이나 . 으로 끝나요: {path:?}"));
-        }
-        if seg.chars().any(|c| c.is_control() || "*?\"<>|".contains(c)) {
-            return Err(format!("경로에 쓸 수 없는 글자가 있어요: {path:?}"));
-        }
-        let stem = seg.split('.').next().unwrap_or("").to_ascii_lowercase();
-        if WINDOWS_RESERVED.contains(&stem.as_str()) {
-            return Err(format!("Windows 예약 이름이에요: {path:?}"));
-        }
-    }
-    Ok(())
+    dot_manifest::check_path(path, false).map_err(|e| match e.problem {
+        PathProblem::Length => format!("경로 길이가 맞지 않아요: {path:?}"),
+        PathProblem::Form => format!("경로에 \\ 나 : 를 쓰거나 / 로 시작할 수 없어요: {path:?}"),
+        PathProblem::Segment => format!("경로 조각이 잘못됐어요: {path:?}"),
+        PathProblem::Ending => format!("경로 조각이 공백이나 . 으로 끝나요: {path:?}"),
+        PathProblem::Character => format!("경로에 쓸 수 없는 글자가 있어요: {path:?}"),
+        PathProblem::ReservedName => format!("Windows 예약 이름이에요: {path:?}"),
+    })
 }
 
-/// §2.5: `*` within a segment, `**` across segments, a plain folder covers everything under it
-pub fn pattern_matches(pattern: &str, path: &str) -> bool {
-    fn segs(p: &[&str], s: &[&str]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(&"**"), _) => segs(&p[1..], s) || (!s.is_empty() && segs(p, &s[1..])),
-            (Some(pp), Some(ss)) => glob(pp, ss) && segs(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
-    fn glob(p: &str, s: &str) -> bool {
-        match p.split_once('*') {
-            None => p == s,
-            Some((head, tail)) => {
-                s.starts_with(head) && (head.len()..=s.len()).any(|i| s.is_char_boundary(i) && glob(tail, &s[i..]))
-            }
-        }
-    }
-    let pattern = pattern.to_lowercase();
-    let path = path.to_lowercase();
-    let p: Vec<&str> = pattern.split('/').collect();
-    let s: Vec<&str> = path.split('/').collect();
-    segs(&p, &s) || (!pattern.contains('*') && path.starts_with(&format!("{pattern}/")))
-}
-
-/// §5.3 secret file names (both manifests): never carried by a manifest (§5.5, C-3)
-const SECRET_NAMES: &[&str] = &[
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "*.jks",
-    ".env",
-    ".env.*",
-    "forwarding.secret",
-];
-
-fn secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    SECRET_NAMES.iter().any(|p| pattern_matches(p, name))
-}
-
-/// Why a server manifest may not write `path` (§5.3), if it may not
+/// Why a server manifest may not write `path` (§5.3 and the Server Engine's own), if it may not
 pub fn server_reserved(path: &str, software: SoftwareName) -> Option<&'static str> {
-    if secret(path) {
-        return Some(
-            "비밀 파일(키·인증서·.env·forwarding.secret)은 명세로 나르지 않아요. 서버 엔진이 만들어 보관해요.",
-        );
-    }
-    let top = !path.contains('/');
-    if path.eq_ignore_ascii_case("server.properties") {
-        return Some("server.properties는 서버 엔진이 관리해요.");
-    }
-    if path.eq_ignore_ascii_case("eula.txt") {
-        return Some("EULA는 서버 관리자가 직접 동의해야 해요.");
-    }
-    if (top && pattern_matches("*.jar", path)) || ["libraries", "versions"].iter().any(|d| pattern_matches(d, path)) {
-        return Some("서버 프로그램은 서버 엔진이 공식 출처에서 받아요.");
-    }
-    match software {
-        SoftwareName::Velocity => {
-            if ["velocity.toml"].iter().any(|d| pattern_matches(d, path)) {
-                return Some("프록시 설정은 서버 엔진이 관리해요.");
-            }
+    Some(match dot_manifest::server_reserved(path, software == SoftwareName::Velocity)? {
+        Reserved::Secret => {
+            "비밀 파일(키·인증서·.env·forwarding.secret)은 명세로 나르지 않아요. 서버 엔진이 만들어 보관해요."
         }
-        _ => {
-            const WORLD: &[&str] = &[
-                "world",
-                "world_nether",
-                "world_the_end",
-                "ops.json",
-                "whitelist.json",
-                "banned-players.json",
-                "banned-ips.json",
-                "usercache.json",
-            ];
-            if WORLD.iter().any(|d| pattern_matches(d, path)) {
-                return Some("월드·권한 파일은 사람이 관리해요.");
-            }
-            if software.takes_paper_plugins() && pattern_matches("config/paper-global.yml", path) {
-                return Some("paper-global.yml에는 프록시 비밀값이 있어 서버 엔진이 관리해요.");
-            }
-            // files the mod loaders' installers make; the engine starts the server with its own settings
-            if software.takes_mods()
-                && [".fabric", "run.bat", "run.sh", "user_jvm_args.txt"].iter().any(|d| pattern_matches(d, path))
-            {
-                return Some("모드 로더의 설치·실행 파일은 서버 엔진이 관리해요.");
-            }
-        }
-    }
-    None
+        Reserved::ServerProperties => "server.properties는 서버 엔진이 관리해요.",
+        Reserved::Eula => "EULA는 서버 관리자가 직접 동의해야 해요.",
+        Reserved::ServerProgram => "서버 프로그램은 서버 엔진이 공식 출처에서 받아요.",
+        Reserved::Managed => "서버 엔진이나 서버가 직접 관리하는 파일이에요(dse-*, cache, .fabric 등).",
+        Reserved::StartFiles => "서버 시작 파일(run.bat·run.sh·user_jvm_args.txt)은 서버 엔진이 관리해요.",
+        Reserved::ProxySettings => "프록시 설정은 서버 엔진이 관리해요.",
+        Reserved::WorldsAndPermissions => "월드·권한 파일은 사람이 관리해요.",
+        Reserved::ProxySecret => "paper-global.yml에는 프록시 비밀값이 있어 서버 엔진이 관리해요.",
+    })
 }
 
 /// §6.3 paths the launcher always protects, plus secret names
 pub fn client_reserved(path: &str) -> Option<&'static str> {
-    if secret(path) {
+    if dot_manifest::is_secret(path) {
         return Some("비밀 파일은 명세로 나르지 않아요.");
     }
-    const PROTECTED: &[&str] = &["saves", "screenshots", "logs", "crash-reports", "servers.dat"];
-    if PROTECTED.iter().any(|d| pattern_matches(d, path)) {
+    if dot_manifest::client_protected(path) {
         return Some("플레이어의 월드·스크린샷·로그·서버 목록은 런처가 지켜요.");
     }
     None
@@ -195,19 +104,6 @@ pub fn host_kind(host: &str) -> HostKind {
             }
         }
     }
-}
-
-/// §2.4: no path twice (ignoring case), no path inside another
-pub fn overlap(paths: &[&str]) -> Option<(String, String)> {
-    let mut lower: Vec<(String, &str)> = paths.iter().map(|p| (p.to_lowercase(), *p)).collect();
-    lower.sort();
-    for w in lower.windows(2) {
-        let (a, b) = (&w[0], &w[1]);
-        if a.0 == b.0 || b.0.starts_with(&format!("{}/", a.0)) {
-            return Some((a.1.to_owned(), b.1.to_owned()));
-        }
-    }
-    None
 }
 
 #[cfg(test)]

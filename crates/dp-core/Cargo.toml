@@ -20,6 +20,8 @@ zip.workspace = true
 base64.workspace = true
 keyring.workspace = true
 dot-update.workspace = true
+dot-loader.workspace = true
+dot-manifest.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

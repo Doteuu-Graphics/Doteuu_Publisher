@@ -977,6 +977,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dot-loader"
+version = "0.1.0"
+source = "git+https://github.com/Doteuu-Graphics/Doteuu_Core?tag=v0.2.0#57234cd311cf64e7058fb2b0a72f3c02a9d9af08"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dot-manifest"
+version = "0.1.0"
+source = "git+https://github.com/Doteuu-Graphics/Doteuu_Core?tag=v0.2.0#57234cd311cf64e7058fb2b0a72f3c02a9d9af08"
+dependencies = [
+ "zip",
+]
+
+[[package]]
 name = "dot-publisher"
 version = "1.0.2"
 dependencies = [
@@ -991,7 +1008,7 @@ dependencies = [
 [[package]]
 name = "dot-update"
 version = "0.1.0"
-source = "git+https://github.com/Doteuu-Graphics/Doteuu_Core?tag=v0.1.0#d2916562bbb4c48a8955af72e4e4d2ffa6eacdd0"
+source = "git+https://github.com/Doteuu-Graphics/Doteuu_Core?tag=v0.2.0#57234cd311cf64e7058fb2b0a72f3c02a9d9af08"
 dependencies = [
  "serde",
  "serde_json",
@@ -1004,6 +1021,8 @@ version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "directories",
+ "dot-loader",
+ "dot-manifest",
  "dot-update",
  "hex",
  "keyring",

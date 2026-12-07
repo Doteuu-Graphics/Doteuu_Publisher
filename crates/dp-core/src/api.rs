@@ -442,6 +442,8 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: Q = params(p)?;
             match q.kind.as_str() {
                 "fabric" => Ok(json!(crate::loader::fabric_latest(&q.minecraft)?)),
+                "neoforge" => Ok(json!(crate::loader::neoforge_latest(&q.minecraft)?)),
+                "forge" => Ok(json!(crate::loader::forge_latest(&q.minecraft)?)),
                 other => Err(invalid(format!("{other}: enter the loader version yourself"))),
             }
         }

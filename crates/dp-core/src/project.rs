@@ -172,6 +172,10 @@ pub enum SoftwareName {
     Purpur,
     Velocity,
     Fabric,
+    /// NeoForge and Forge servers: the manifest names only the `loader` (MANIFEST_V1 §5.1)
+    #[serde(rename = "neoforge")]
+    NeoForge,
+    Forge,
 }
 
 impl SoftwareName {
@@ -182,6 +186,17 @@ impl SoftwareName {
             Self::Purpur => "purpur",
             Self::Velocity => "velocity",
             Self::Fabric => "fabric",
+            Self::NeoForge => "neoforge",
+            Self::Forge => "forge",
+        }
+    }
+    /// The mod loader a mod server runs (`fabric`, `neoforge`, `forge`)
+    pub fn mod_loader(self) -> Option<&'static str> {
+        match self {
+            Self::Fabric => Some("fabric"),
+            Self::NeoForge => Some("neoforge"),
+            Self::Forge => Some("forge"),
+            _ => None,
         }
     }
     /// Loads Bukkit/Paper plugins from `plugins/`
@@ -190,7 +205,7 @@ impl SoftwareName {
     }
     /// Loads mods from `mods/`
     pub fn takes_mods(self) -> bool {
-        matches!(self, Self::Fabric)
+        self.mod_loader().is_some()
     }
 }
 

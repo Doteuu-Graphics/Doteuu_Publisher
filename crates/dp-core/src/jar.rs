@@ -210,8 +210,10 @@ pub fn placements(project: &Project, info: &JarInfo, file: &str) -> Result<(Vec<
                         None => notes.push("클라이언트에 모드 로더가 없어 클라이언트에는 넣지 않았어요.".into()),
                     }
                 }
-                if *side != Side::Client && matches!(*loader, "fabric" | "quilt") {
-                    for t in project.targets.iter().filter(|t| t.software.name == SoftwareName::Fabric) {
+                if *side != Side::Client {
+                    // a Fabric server also takes Quilt mods, as before; NeoForge and Forge only their own
+                    let runs = |server: &str| server == *loader || (server == "fabric" && *loader == "quilt");
+                    for t in project.targets.iter().filter(|t| t.software.name.mod_loader().is_some_and(runs)) {
                         put(&t.id, "mods");
                     }
                 }

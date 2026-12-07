@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { call, hostKind, type Project, type SoftwareName } from '../lib/api';
+  import { call, hostKind, modLoaderOf, SOFTWARE_LABEL, type Project, type SoftwareName } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   let name = $state('');
   let id = $state('');
   let idTouched = $state(false);
   let minecraft = $state('26.3');
-  let loader = $state<'none' | 'fabric' | 'quilt' | 'neoforge'>('fabric');
+  let loader = $state<'none' | 'fabric' | 'quilt' | 'neoforge' | 'forge'>('fabric');
   let loaderVersion = $state('');
   let host = $state('');
   let port = $state('');
@@ -36,15 +36,19 @@
     }
   });
 
-  // Fabric은 공식 메타데이터에서 최신 안정 로더를 채운다
+  // Fabric·NeoForge·Forge는 공식 배포처에서 권하는 판을 채운다 (Quilt는 직접 입력)
   let loaderHint = $state('');
   $effect(() => {
     const mc = minecraft.trim();
-    if (loader !== 'fabric' || !mc) return;
+    const kind = loader;
+    if (!['fabric', 'neoforge', 'forge'].includes(kind) || !mc) {
+      loaderHint = '';
+      return;
+    }
     const timer = setTimeout(async () => {
       try {
-        loaderVersion = await call<string>('loader.latest', { type: 'fabric', minecraft: mc });
-        loaderHint = '최신 안정 버전';
+        loaderVersion = await call<string>('loader.latest', { type: kind, minecraft: mc });
+        loaderHint = kind === 'forge' ? '권하는 판' : '최신 안정 판';
       } catch (e) {
         loaderHint = (e as Error).message;
       }
@@ -52,10 +56,21 @@
     return () => clearTimeout(timer);
   });
 
+  /** 모드 서버를 고르면 플레이어의 모드 로더도 같은 것으로 맞춘다 (나중에 바꿀 수 있음) */
+  function pickSoftware(s: SoftwareName) {
+    singleSoftware = s;
+    const l = modLoaderOf(s);
+    if (l && loader !== l) loader = l;
+  }
+  const serverLoader = $derived(layout === 'single' ? modLoaderOf(singleSoftware) : null);
+  const loaderMismatch = $derived(serverLoader !== null && loader !== 'none' && loader !== serverLoader);
+
   const softwareChoices: { value: SoftwareName; label: string }[] = [
     { value: 'paper', label: 'Paper (플러그인)' },
     { value: 'purpur', label: 'Purpur (플러그인)' },
     { value: 'fabric', label: 'Fabric (서버 모드)' },
+    { value: 'neoforge', label: 'NeoForge (서버 모드)' },
+    { value: 'forge', label: 'Forge (서버 모드, 1.17 이상)' },
     { value: 'vanilla', label: '바닐라' },
   ];
 
@@ -112,6 +127,7 @@
         <option value="fabric">Fabric</option>
         <option value="quilt">Quilt</option>
         <option value="neoforge">NeoForge</option>
+        <option value="forge">Forge</option>
         <option value="none">없음 (바닐라)</option>
       </select>
       {#if loader !== 'none'}<input class="narrow" bind:value={loaderVersion} placeholder="0.20.1" />{/if}
@@ -160,11 +176,22 @@
     {#if layout === 'single'}
       <div class="item-row">
         <div class="text"><span class="title">서버 프로그램</span></div>
-        <select class="narrow" bind:value={singleSoftware}>
+        <select class="narrow" value={singleSoftware} onchange={(e) => pickSoftware(e.currentTarget.value as SoftwareName)}>
           {#each softwareChoices as c}<option value={c.value}>{c.label}</option>{/each}
         </select>
-        <input class="narrow" bind:value={singleVersion} placeholder={minecraft} />
+        {#if serverLoader}
+          <span class="muted small">판은 위의 모드 로더 판을 따라요</span>
+        {:else}
+          <input class="narrow" bind:value={singleVersion} placeholder={minecraft} />
+        {/if}
       </div>
+      {#if loaderMismatch && serverLoader}
+        <div class="item-row">
+          <span class="note warn">
+            서버는 {SOFTWARE_LABEL[singleSoftware]}인데 플레이어의 모드 로더는 {loader}예요. 서버와 플레이어가 같은 모드를 써야 하면 같은 로더로 맞추세요.
+          </span>
+        </div>
+      {/if}
     {:else}
       <div class="item-row">
         <div class="text"><span class="title">Velocity 프록시</span></div>

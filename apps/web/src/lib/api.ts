@@ -55,7 +55,19 @@ export async function openUrl(url: string) {
 }
 
 // ---- 코어 형식 (dp-core project.rs와 같게) ----
-export type SoftwareName = 'vanilla' | 'paper' | 'purpur' | 'velocity' | 'fabric';
+export type SoftwareName = 'vanilla' | 'paper' | 'purpur' | 'velocity' | 'fabric' | 'neoforge' | 'forge';
+/** 모드 서버의 로더 (아니면 null) */
+export const modLoaderOf = (s: SoftwareName): 'fabric' | 'neoforge' | 'forge' | null =>
+  s === 'fabric' || s === 'neoforge' || s === 'forge' ? s : null;
+export const SOFTWARE_LABEL: Record<SoftwareName, string> = {
+  vanilla: '바닐라',
+  paper: 'Paper',
+  purpur: 'Purpur',
+  velocity: 'Velocity',
+  fabric: 'Fabric',
+  neoforge: 'NeoForge',
+  forge: 'Forge',
+};
 export type Role = 'single' | 'proxy' | 'backend';
 export type Sync = 'enforce' | 'initial';
 

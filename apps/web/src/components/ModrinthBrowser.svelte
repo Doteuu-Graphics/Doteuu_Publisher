@@ -50,7 +50,12 @@
 
   // ---- 이 서버에 맞는 기본 필터 ----
   function defaultLoaders(k: Kind): string[] {
-    if (k === 'mod') return p.loader ? [p.loader.type] : [];
+    if (k === 'mod') {
+      // 플레이어의 로더와 모드 서버의 로더
+      const out = new Set<string>(p.loader ? [p.loader.type] : []);
+      for (const t of p.targets) if (['fabric', 'neoforge', 'forge'].includes(t.software.name)) out.add(t.software.name);
+      return [...out];
+    }
     if (k === 'plugin') {
       const out = new Set<string>();
       for (const t of p.targets) {

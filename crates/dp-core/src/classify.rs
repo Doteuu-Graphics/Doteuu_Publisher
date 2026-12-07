@@ -112,8 +112,7 @@ pub fn loaders_for(project: &Project, target: &str) -> Option<Vec<&'static str>>
     match t.software.name {
         s if s.takes_paper_plugins() => Some(PAPER_LOADERS.to_vec()),
         SoftwareName::Velocity => Some(PROXY_LOADERS.to_vec()),
-        SoftwareName::Fabric => Some(vec!["fabric"]),
-        _ => None,
+        s => s.mod_loader().map(|l| vec![l]),
     }
 }
 
@@ -124,7 +123,7 @@ fn folder(project_type: &str, project: &Project, target: &str) -> &'static str {
         "shader" => "shaderpacks",
         _ if target == CLIENT => "mods",
         _ => match project.target(target).map(|t| t.software.name) {
-            Some(SoftwareName::Fabric) => "mods",
+            Some(s) if s.takes_mods() => "mods",
             _ => "plugins",
         },
     }

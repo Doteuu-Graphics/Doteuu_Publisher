@@ -494,15 +494,24 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
             &format!("{} · {}", project.name, t.name),
             created,
         );
-        let mut software = json!({ "name": t.software.name.as_str(), "version": t.software.version });
-        if let Some(b) = &t.software.build {
-            software["build"] = json!(b);
-        }
-        m.insert("software".into(), software);
-        if t.software.name == crate::project::SoftwareName::Fabric
-            && let Some(l) = &project.loader
-        {
-            m.insert("loader".into(), json!({ "type": "fabric", "version": l.version }));
+        match t.software.name.mod_loader() {
+            // A mod server names its loader only (§5.1): `software` would need the loader's
+            // version as its version (§5.4), and NeoForge·Forge have no `software` name. The
+            // version is the project's loader version when the players use the same loader.
+            Some(kind) => {
+                let mut loader = json!({ "type": kind });
+                if let Some(l) = project.loader.as_ref().filter(|l| l.kind.as_str() == kind && !l.version.trim().is_empty()) {
+                    loader["version"] = json!(l.version.trim());
+                }
+                m.insert("loader".into(), loader);
+            }
+            None => {
+                let mut software = json!({ "name": t.software.name.as_str(), "version": t.software.version });
+                if let Some(b) = &t.software.build {
+                    software["build"] = json!(b);
+                }
+                m.insert("software".into(), software);
+            }
         }
         if !t.managed.is_empty() {
             m.insert("managedDirectories".into(), json!(t.managed));
@@ -1036,6 +1045,65 @@ mod tests {
             });
         }
         p
+    }
+
+    /// A single mod server: the manifest names the loader, not `software` (§5.1); a mod made for
+    /// the server's loader goes to its `mods`, another loader's does not
+    #[test]
+    fn publishes_mod_servers() {
+        use crate::project::{Layout, Loader, LoaderKind, NewProject, Software, SoftwareName};
+        for (server, client, expect) in [
+            (SoftwareName::NeoForge, Some(LoaderKind::Neoforge), json!({ "type": "neoforge", "version": "26.3.0.119" })),
+            (SoftwareName::Forge, Some(LoaderKind::Forge), json!({ "type": "forge", "version": "26.3.0.119" })),
+            // players without mods: the loader version is the engine's pick
+            (SoftwareName::Fabric, None, json!({ "type": "fabric" })),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut p = Project::create(NewProject {
+                id: "mods".into(),
+                name: "모드 서버".into(),
+                minecraft: "26.3".into(),
+                loader: client.map(|kind| Loader { kind, version: "26.3.0.119".into() }),
+                address: crate::project::Address { host: "play.example.com".into(), port: None },
+                bedrock: None,
+                layout: Layout::Single { software: Software { name: server, version: "26.3".into(), build: None } },
+            })
+            .unwrap();
+            let loader = server.mod_loader().unwrap();
+            for (id, loaders) in [("own", vec![loader]), ("other", vec![if loader == "fabric" { "neoforge" } else { "fabric" }])] {
+                let v = fixtures::version(id, &loaders, "server_only", "release", "2026-10-28");
+                let mp = ModProject {
+                    id: id.into(),
+                    slug: id.into(),
+                    title: id.into(),
+                    description: String::new(),
+                    project_type: "mod".into(),
+                    loaders: Vec::new(),
+                    icon_url: None,
+                    license: None,
+                };
+                if let Ok(planned) = plan(&p, &mp, &[v]) {
+                    p.items.push(Item {
+                        id: format!("modrinth:{id}"),
+                        name: id.into(),
+                        source: ItemSource::Modrinth { project_id: id.into(), slug: id.into(), project_type: "mod".into(), license: None },
+                        placements: planned.placements,
+                        notes: planned.notes,
+                    });
+                }
+            }
+            let Ok(r) = publish(&p, tmp.path()) else { panic!("publish failed for {loader}") };
+            let out = tmp.path().join("publish");
+            let (_, path) = &r.server_manifests[0];
+            let m: Value = serde_json::from_slice(&std::fs::read(out.join(path)).unwrap()).unwrap();
+            assert_eq!(m["loader"], expect, "{loader}");
+            assert!(m.get("software").is_none(), "{loader}");
+            let paths: Vec<&str> = m["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+            assert_eq!(paths, ["mods/own.jar"], "{loader}");
+            // the installers' launch files stay the engine's
+            assert!(crate::check::server_reserved("run.bat", server).is_some());
+            assert!(crate::check::server_reserved("config/x.toml", server).is_none());
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, CLIENT, type Project, type SoftwareName } from '../lib/api';
+  import { call, CLIENT, modLoaderOf, SOFTWARE_LABEL, type Project, type SoftwareName } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -18,7 +18,9 @@
   }
 
   const roleLabel = { single: '서버', proxy: '프록시', backend: '백엔드' } as const;
-  const folderOf = (s: SoftwareName) => (s === 'fabric' ? 'mods' : 'plugins');
+  const folderOf = (s: SoftwareName) => (modLoaderOf(s) ? 'mods' : 'plugins');
+  /** 모드 서버의 로더 판: 플레이어와 같은 로더면 그 판, 아니면 엔진이 고른다 */
+  const loaderVersionOf = (s: SoftwareName) => (p.loader && p.loader.type === modLoaderOf(s) && p.loader.version.trim() ? p.loader.version.trim() : null);
   const count = (target: string) => p.items.reduce((n, i) => n + i.placements.filter((x) => x.target === target).length, 0);
 
   // 네트워크: 백엔드 더하기·빼기 (프록시는 하나, 백엔드는 하나 이상)
@@ -80,7 +82,11 @@
   <div class="section-title">
     {t.name}
     {#if roleLabel[t.role] !== t.name}<span class="chip">{roleLabel[t.role]}</span>{/if}
-    <span class="chip">{t.software.name} {t.software.version}</span>
+    {#if modLoaderOf(t.software.name)}
+      <span class="chip">{SOFTWARE_LABEL[t.software.name]} {loaderVersionOf(t.software.name) ?? ''}</span>
+    {:else}
+      <span class="chip">{SOFTWARE_LABEL[t.software.name] ?? t.software.name} {t.software.version}</span>
+    {/if}
     <span class="chip">파일 {count(t.id)}</span>
     <span class="grow"></span>
     <span class="mono id" title="서버 엔진이 이 식별자로 서버와 묶어요">{t.id}</span>
@@ -95,18 +101,34 @@
       <div class="text"><span class="title">이름</span></div>
       <input value={t.name} onchange={(e) => edit((d) => (d.targets[i].name = e.currentTarget.value))} />
     </div>
-    <div class="item-row">
-      <div class="text"><span class="title">서버 프로그램 버전</span></div>
-      <input value={t.software.version} onchange={(e) => edit((d) => (d.targets[i].software.version = e.currentTarget.value.trim()))} />
-    </div>
-    <div class="item-row">
-      <div class="text"><span class="title">빌드</span></div>
-      <input
-        placeholder="최신 안정"
-        value={t.software.build ?? ''}
-        onchange={(e) => edit((d) => (d.targets[i].software.build = e.currentTarget.value.trim() || undefined))}
-      />
-    </div>
+    {#if modLoaderOf(t.software.name)}
+      <div class="item-row">
+        <div class="text">
+          <span class="title">{SOFTWARE_LABEL[t.software.name]} 판</span>
+          <span class="desc">
+            {#if loaderVersionOf(t.software.name)}
+              플레이어와 같은 판이에요. 설정 탭의 모드 로더 판을 바꾸면 함께 바뀌어요.
+            {:else}
+              플레이어의 모드 로더가 {SOFTWARE_LABEL[t.software.name]}가 아니라서, 서버 엔진이 이 게임 버전({p.minecraft})의 권하는 판을 써요.
+            {/if}
+          </span>
+        </div>
+        <span class="mono">{loaderVersionOf(t.software.name) ?? '권하는 판'}</span>
+      </div>
+    {:else}
+      <div class="item-row">
+        <div class="text"><span class="title">서버 프로그램 버전</span></div>
+        <input value={t.software.version} onchange={(e) => edit((d) => (d.targets[i].software.version = e.currentTarget.value.trim()))} />
+      </div>
+      <div class="item-row">
+        <div class="text"><span class="title">빌드</span></div>
+        <input
+          placeholder="최신 안정"
+          value={t.software.build ?? ''}
+          onchange={(e) => edit((d) => (d.targets[i].software.build = e.currentTarget.value.trim() || undefined))}
+        />
+      </div>
+    {/if}
     <label
       class="item-row"
       title="엔진의 네트워크 템플릿이 넣은 Geyser·Floodgate도 치워지니, 켜기 전에 그 둘을 모드·플러그인에 넣으세요."

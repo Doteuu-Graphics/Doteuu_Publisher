@@ -119,6 +119,12 @@ pub fn server_reserved(path: &str, software: SoftwareName) -> Option<&'static st
             if software.takes_paper_plugins() && pattern_matches("config/paper-global.yml", path) {
                 return Some("paper-global.yml에는 프록시 비밀값이 있어 서버 엔진이 관리해요.");
             }
+            // files the mod loaders' installers make; the engine starts the server with its own settings
+            if software.takes_mods()
+                && [".fabric", "run.bat", "run.sh", "user_jvm_args.txt"].iter().any(|d| pattern_matches(d, path))
+            {
+                return Some("모드 로더의 설치·실행 파일은 서버 엔진이 관리해요.");
+            }
         }
     }
     None

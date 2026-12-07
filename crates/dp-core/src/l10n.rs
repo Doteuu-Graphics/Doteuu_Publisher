@@ -570,6 +570,8 @@ pub struct Candidate {
     /// Suggested output: jar entry for `patch`, file path for `data`
     pub patch_entry: String,
     pub data_path: String,
+    /// File name to ask a translator (an AI) to hand the translation back as
+    pub ai_file: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -675,6 +677,20 @@ fn tokens(stem: &str) -> Vec<String> {
     let mut out: Vec<String> = lower.split(['_', '-', '.']).map(str::to_owned).collect();
     out.push(lower.clone());
     out
+}
+
+/// The name of the translated file to ask for: the Korean name when the file's name says its
+/// language (`en_us.json` → `ko_kr.json`, `messages_en.yml` → `messages_ko.yml`), else the
+/// original name with `_KR` before the extension (`config.yml` → `config_KR.yml`)
+pub fn korean_file_name(entry: &str) -> String {
+    let file = entry.rsplit('/').next().unwrap_or(entry);
+    if let Some(ko) = ko_variant(file) {
+        return ko;
+    }
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}_KR.{ext}"),
+        _ => format!("{file}_KR"),
+    }
 }
 
 fn ko_variant(entry: &str) -> Option<String> {
@@ -788,6 +804,7 @@ pub fn scan(jar: &[u8]) -> Result<JarInfo> {
             recommended: mc_lang || in_lang_dir || en_named,
             patch_entry,
             data_path: format!("{base}{data_name}"),
+            ai_file: korean_file_name(name),
         });
     }
     candidates.sort_by(|a, b| b.recommended.cmp(&a.recommended).then(a.entry.cmp(&b.entry)));
@@ -1459,6 +1476,12 @@ mod tests {
         assert_eq!(ko_variant("lang/en_US.yml").as_deref(), Some("lang/ko_KR.yml"));
         assert_eq!(ko_variant("lang/english.yml").as_deref(), Some("lang/korean.yml"));
         assert_eq!(ko_variant("lang/token.yml"), None);
+        // the file an AI is asked to hand back: same extension, Korean name or `_KR`
+        assert_eq!(lang.ai_file, "messages_ko.yml");
+        assert_eq!(korean_file_name("assets/hud/lang/en_us.json"), "ko_kr.json");
+        assert_eq!(korean_file_name("lang/en_US.properties"), "ko_KR.properties");
+        assert_eq!(korean_file_name("config.yml"), "config_KR.yml");
+        assert_eq!(korean_file_name("messages.lang"), "messages_KR.lang");
     }
 
     #[test]

@@ -1295,7 +1295,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let project = store.load(&q.project_id)?;
             let dir = store.project_dir(&project.id)?;
             let (name, text) = crate::l10n::source_file(&project, &dir, &q.item_id, &q.target, &q.entry)?;
-            Ok(json!({ "fileName": name, "text": text }))
+            Ok(json!({ "fileName": name, "text": text, "aiFile": crate::l10n::korean_file_name(&q.entry) }))
         }
         "l10n.import" => {
             #[derive(Deserialize)]
@@ -1625,6 +1625,7 @@ mod tests {
         let at = json!({ "projectId": "solo", "itemId": item, "target": "client", "entry": entry });
         let src = call(&ctx, "l10n.source", at.clone()).unwrap();
         assert!(src["text"].as_str().unwrap().contains("FPS: %s"));
+        assert_eq!(src["aiFile"], "ko_kr.json");
         let mut q = at.clone();
         q["text"] = json!(r#"{"hud.fps":"초당 프레임: %s","hud.title":"Mini HUD"}"#);
         let imported = call(&ctx, "l10n.import", q).unwrap();

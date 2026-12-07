@@ -32,6 +32,8 @@
     recommended: boolean;
     patchEntry: string;
     dataPath: string;
+    /** AI에게 돌려 달라고 할 파일 이름 (원본과 같은 확장자, ko_kr·_KR) */
+    aiFile: string;
   }
   interface Unit {
     entry: string;
@@ -195,6 +197,8 @@
   function promptText(): string {
     if (!selected || !candidate) return '';
     const what = selected.target === CLIENT ? '모드' : '플러그인';
+    const original = candidate.entry.split('/').pop() ?? candidate.entry;
+    const ext = original.includes('.') ? original.slice(original.lastIndexOf('.')) : '';
     return [
       `다음은 마인크래프트 ${what} "${selected.name}"의 언어 파일(${candidate.entry}, ${FORMAT_NAME[candidate.format]} 형식)입니다.`,
       '안의 문장(값)만 자연스러운 한국어로 번역해 주세요.',
@@ -205,7 +209,11 @@
       '- 자리표시자 순서는 한국어 어순에 맞게 바꿔도 되지만 개수는 같아야 합니다.',
       '- 게임 용어는 마인크래프트 한국어판 공식 번역을 따릅니다(예: Creeper → 크리퍼, Nether → 네더, Enchantment → 마법 부여).',
       '- 버튼·메뉴는 짧게, 안내 문장은 해요체로 씁니다.',
-      `- 설명 없이 파일 내용 전체만, 원본과 같은 ${FORMAT_NAME[candidate.format]} 형식으로 돌려주세요.`,
+      '',
+      '돌려주는 방법:',
+      `- 번역을 모두 반영한 결과를 내려받을 수 있는 파일 하나로 만들어 주세요. 파일 이름은 ${candidate.aiFile} 입니다(원본 ${original}과 같은 ${ext} 확장자).`,
+      `- 파일에는 설명 없이 원본과 같은 ${FORMAT_NAME[candidate.format]} 형식의 내용 전체만 넣습니다. 원본의 키를 하나도 빠뜨리지 말고, 중간을 생략하거나 "..."로 줄이지 않습니다.`,
+      '- 파일을 만들 수 없다면 코드 블록 하나에 파일 내용 전체만 넣어 주세요.',
     ].join('\n');
   }
 
@@ -227,7 +235,7 @@
     const safe = selected.name.replace(/[^\p{L}\p{N}._-]+/gu, '_');
     try {
       const where = await saveText(`${safe}-${f.fileName}`, f.text);
-      if (where) aiNote = `원본을 저장했어요: ${where}. AI에 안내문과 함께 주고, 돌려받은 내용을 파일로 저장해 올리세요.`;
+      if (where) aiNote = `원본을 저장했어요: ${where}. AI에 안내문과 함께 주면 ${candidate?.aiFile ?? '번역'} 파일로 돌려줘요. 그 파일을 올리세요.`;
     } catch (e) {
       aiNote = `저장하지 못했어요: ${e instanceof Error ? e.message : String(e)}. 안내문+원본 복사를 써 주세요.`;
     }
@@ -391,7 +399,9 @@
           <div class="ai">
             <div class="row wrap">
               <b>AI로 번역</b>
-              <span class="muted small grow">① 원본 받기 → ② ChatGPT·Claude 같은 AI에 안내문과 함께 주기 → ③ 돌려받은 파일 올리기 → ④ 확인·수정 후 저장</span>
+              <span class="muted small grow">
+                ① 원본 받기 → ② ChatGPT·Claude 같은 AI에 안내문과 함께 주기 → ③ AI가 만든 <span class="mono">{candidate.aiFile}</span> 파일 올리기 → ④ 확인·수정 후 저장
+              </span>
             </div>
             <div class="row wrap">
               <button onclick={downloadSource} disabled={app.busy}>원본 받기</button>

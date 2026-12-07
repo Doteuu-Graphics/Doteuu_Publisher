@@ -109,7 +109,7 @@
             {#if loaderVersionOf(t.software.name)}
               플레이어와 같은 판이에요. 설정 탭의 모드 로더 판을 바꾸면 함께 바뀌어요.
             {:else}
-              플레이어의 모드 로더가 {SOFTWARE_LABEL[t.software.name]}가 아니라서, 서버 엔진이 이 게임 버전({p.minecraft})의 권하는 판을 써요.
+              플레이어의 모드 로더와 달라서 서버 엔진이 이 게임 버전({p.minecraft})의 권하는 판을 써요.
             {/if}
           </span>
         </div>

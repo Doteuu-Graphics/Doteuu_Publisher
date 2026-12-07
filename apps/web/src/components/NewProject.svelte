@@ -188,7 +188,7 @@
       {#if loaderMismatch && serverLoader}
         <div class="item-row">
           <span class="note warn">
-            서버는 {SOFTWARE_LABEL[singleSoftware]}인데 플레이어의 모드 로더는 {loader}예요. 서버와 플레이어가 같은 모드를 써야 하면 같은 로더로 맞추세요.
+            서버({SOFTWARE_LABEL[singleSoftware]})와 플레이어({loader === 'quilt' || loader === 'none' ? 'Quilt' : SOFTWARE_LABEL[loader]})의 모드 로더가 달라요. 서버와 플레이어가 같은 모드를 써야 하면 같은 로더로 맞추세요.
           </span>
         </div>
       {/if}

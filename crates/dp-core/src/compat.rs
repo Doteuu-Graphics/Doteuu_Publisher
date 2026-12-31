@@ -110,6 +110,18 @@ pub fn check(project: &Project) -> Vec<Issue> {
             );
         }
     }
+    // what the modpack brings counts as there too (the admin's own item of the same mod wins)
+    let pack_servers = crate::modpack::server_targets(project);
+    for p in project.modpack.iter().flat_map(|m| &m.provides) {
+        let mut targets: HashSet<&str> = HashSet::new();
+        if p.side.client() {
+            targets.insert(CLIENT);
+        }
+        if p.side.server() {
+            targets.extend(pack_servers.iter().map(String::as_str));
+        }
+        present.entry(p.project_id.as_str()).or_insert(("", p.name.as_str(), targets));
+    }
     let target_name = |t: &str| {
         if t == CLIENT {
             "클라이언트".to_owned()
@@ -199,7 +211,8 @@ pub fn check(project: &Project) -> Vec<Issue> {
                                 Level::Error,
                                 format!("{name}와(과) 함께 쓸 수 없어요"),
                                 Some(dep_id.to_owned()),
-                                Some(Fix::Remove { item_id: (*other_item).to_owned() }),
+                                // a file of the modpack is switched off in the pack's own list
+                                (!other_item.is_empty()).then(|| Fix::Remove { item_id: (*other_item).to_owned() }),
                             ));
                         }
                     }

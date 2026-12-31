@@ -135,6 +135,8 @@ export interface Project {
   targets: Target[];
   groups: Group[];
   items: Item[];
+  /** Modrinth 모드팩 (dp-core modpack.rs) */
+  modpack?: Modpack;
   clientManaged: string[];
   publishDir: string;
   storage?: Storage;
@@ -147,6 +149,46 @@ export interface Project {
   banners?: ImageSource[];
   slideSeconds?: number;
 }
+export type PackSideName = 'both' | 'client' | 'server' | 'none';
+export interface Modpack {
+  projectId: string;
+  slug: string;
+  name: string;
+  versionId: string;
+  versionNumber: string;
+  license?: string;
+  url: string;
+  size: number;
+  sha512: string;
+  choices?: Record<string, PackSideName>;
+}
+export interface PackSide {
+  size: number;
+  files: number;
+  kinds: { kind: string; files: number; size: number }[];
+}
+export interface ModpackSummary {
+  name: string;
+  versionNumber: string;
+  versionId: string;
+  projectId: string;
+  slug: string;
+  minecraft: string;
+  loader: { type: string; version: string };
+  size: number;
+  client: PackSide;
+  server: PackSide;
+  notes: string[];
+}
+/** 모드팩 파일의 종류 (맨 위 폴더) */
+export const PACK_KINDS: Record<string, string> = {
+  mods: '모드',
+  datapacks: '데이터팩',
+  resourcepacks: '리소스팩',
+  shaderpacks: '쉐이더',
+  config: '설정',
+  other: '그 밖',
+};
 export type ImageSource = { kind: 'file'; path: string } | { kind: 'link'; url: string };
 
 /** 공개 파일에 올라갈 주소의 종류 (dp-core check::host_kind와 같은 규칙) */

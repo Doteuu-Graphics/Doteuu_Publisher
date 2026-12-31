@@ -350,6 +350,144 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
     }))
 }
 
+/// "모드팩 넣기": a Modrinth modpack for a new server or an existing one (crate::modpack)
+fn modpack_call(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
+    use crate::modpack::{self, Side};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Pack {
+        modrinth_id: String,
+        version_id: String,
+    }
+    struct Clear<'a>(&'a Ctx);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            *self.0.progress.lock().expect("progress lock") = None;
+        }
+    }
+    let _clear = Clear(ctx);
+    let step = |text: &str| *ctx.progress.lock().expect("progress lock") = Some(text.to_owned());
+    let store = &ctx.store;
+    let fetch = |q: &Pack| modpack::fetch(&ctx.modrinth, store.root(), &q.modrinth_id, &q.version_id, &step);
+    let with_summary = |project: &Project, listing: &modpack::Listing| {
+        json!({ "project": project, "summary": project.modpack.as_ref().map(|m| modpack::summary(m, listing)) })
+    };
+    let missing = || invalid("모드팩의 파일 목록이 없어요. \"다시 읽기\"를 눌러 주세요.");
+    match method {
+        "modpack.inspect" => {
+            let (pack, listing) = fetch(&params(p)?)?;
+            Ok(modpack::summary(&pack, &listing))
+        }
+        "modpack.create" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                dist_id: String,
+                id: String,
+                name: String,
+                address: crate::project::Address,
+                #[serde(flatten)]
+                pack: Pack,
+            }
+            let q: Q = params(p)?;
+            let mut dist = store.load_dist(&q.dist_id)?;
+            crate::project::check_id(&q.id, "project id")?;
+            let (pack, listing) = fetch(&q.pack)?;
+            let name = match listing.loader.kind {
+                crate::project::LoaderKind::Neoforge => crate::project::SoftwareName::NeoForge,
+                crate::project::LoaderKind::Forge => crate::project::SoftwareName::Forge,
+                _ => crate::project::SoftwareName::Fabric,
+            };
+            let mut project = Project::create(NewProject {
+                id: q.id,
+                name: q.name,
+                minecraft: listing.minecraft.clone(),
+                loader: Some(listing.loader.clone()),
+                address: q.address,
+                bedrock: None,
+                layout: crate::project::Layout::Single {
+                    software: crate::project::Software { name, version: listing.minecraft.clone(), build: None },
+                },
+            })?;
+            modpack::put(&mut project, pack, &listing)?;
+            store.create(&project)?;
+            modpack::save_listing(&store.project_dir(&project.id)?, Some(&listing))?;
+            dist.servers.push(project.id.clone());
+            store.save_dist(&dist)?;
+            Ok(with_summary(&project, &listing))
+        }
+        "modpack.put" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                #[serde(flatten)]
+                pack: Pack,
+            }
+            let q: Q = params(p)?;
+            store.load(&q.project_id)?;
+            let (pack, listing) = fetch(&q.pack)?;
+            // read again: fetching a pack takes a while
+            let mut project = store.load(&q.project_id)?;
+            modpack::put(&mut project, pack, &listing)?;
+            modpack::save_listing(&store.project_dir(&project.id)?, Some(&listing))?;
+            store.save(&project)?;
+            Ok(with_summary(&project, &listing))
+        }
+        "modpack.remove" => {
+            let q: ById = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            project.modpack = None;
+            store.save(&project)?;
+            modpack::save_listing(&store.project_dir(&project.id)?, None)?;
+            Ok(json!({ "project": project }))
+        }
+        "modpack.files" => {
+            let q: ById = params(p)?;
+            let project = store.load(&q.project_id)?;
+            let Some(pack) = &project.modpack else { return Ok(json!({ "files": [], "summary": null })) };
+            let Some(listing) = modpack::listing(&project, &store.project_dir(&project.id)?) else {
+                return Ok(json!({ "files": null, "summary": null }));
+            };
+            let own: Vec<String> = modpack::own_projects(&project, CLIENT);
+            let files: Vec<Value> = listing
+                .files
+                .iter()
+                .map(|f| {
+                    json!({
+                        "key": f.key(), "path": f.path, "size": f.size, "name": f.name, "version": f.version,
+                        "projectId": f.project_id, "side": pack.side(f), "packSide": f.side,
+                        "replaced": f.project_id.as_ref().is_some_and(|id| own.contains(id)),
+                    })
+                })
+                .collect();
+            Ok(json!({ "files": files, "summary": modpack::summary(pack, &listing) }))
+        }
+        _ => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                key: String,
+                /// `null`: as the pack says
+                side: Option<Side>,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            let listing = modpack::listing(&project, &store.project_dir(&project.id)?).ok_or_else(missing)?;
+            let file = listing.files.iter().find(|f| f.key() == q.key).ok_or_else(|| Error::NotFound(q.key.clone()))?;
+            let pack = project.modpack.as_mut().ok_or_else(missing)?;
+            match q.side.filter(|s| *s != file.side) {
+                Some(s) => pack.choices.insert(q.key, s),
+                None => pack.choices.remove(&q.key),
+            };
+            pack.refresh(&listing);
+            store.save(&project)?;
+            Ok(with_summary(&project, &listing))
+        }
+    }
+}
+
 pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Value> {
     match method {
         // publish returns its problems as data, not as an error
@@ -896,6 +1034,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 .map(|m| json!({ "id": m.id, "slug": m.slug, "title": m.title, "projectType": m.project_type, "iconUrl": m.icon_url }))
                 .collect::<Vec<_>>()))
         }
+        "modpack.inspect" | "modpack.create" | "modpack.put" | "modpack.remove" | "modpack.files" | "modpack.choose" => modpack_call(ctx, method, p),
         "items.addModrinth" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -1390,6 +1529,10 @@ fn add_modrinth(ctx: &Ctx, project: &mut Project, root: &str, root_version: Opti
             }
         };
         let item_id = format!("modrinth:{}", mp.id);
+        // a dependency the modpack already brings
+        if !first && project.modpack.as_ref().is_some_and(|m| m.has(&mp.id)) {
+            continue;
+        }
         if project.items.iter().any(|i| i.id == item_id) {
             if first {
                 return Err(invalid(format!("{}은(는) 이미 들어 있어요.", mp.title)));
@@ -1499,6 +1642,7 @@ fn set_version(ctx: &Ctx, project: &mut Project, item_id: &str, target: &str, v:
         }
         let present = project.items.iter().find(|i| i.id == format!("modrinth:{dep}"));
         match (d.dependency_type.as_str(), present) {
+            ("required", None) if project.modpack.as_ref().is_some_and(|m| m.has(dep)) => {}
             ("required", None) => match add_modrinth(ctx, project, dep, d.version_id.clone(), true) {
                 Ok(more) => {
                     out.added.extend(more.added);
@@ -1597,6 +1741,47 @@ mod tests {
             web: base.into(),
         };
         ctx
+    }
+
+    /// Publishing a server with a modpack: every file by reference, nothing of the pack copied
+    #[test]
+    fn a_modpack_is_published_by_reference() {
+        use crate::modpack::{self, tests as mp};
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        let mut p = single("cob");
+        p["layout"]["software"]["name"] = json!("fabric");
+        p["loader"] = json!({ "type": "fabric", "version": "0.16.0" });
+        call(&ctx, "projects.create", p).unwrap();
+        let mut project = ctx.store.load("cob").unwrap();
+        let listing = modpack::read(std::io::Cursor::new(mp::mrpack("1.21.1", &[])), "v1").unwrap();
+        modpack::put(&mut project, mp::pack(), &listing).unwrap();
+        assert_eq!((project.minecraft.as_str(), project.loader.as_ref().unwrap().version.as_str()), ("1.21.1", "0.17.2"));
+        ctx.store.save(&project).unwrap();
+        // without the list on this PC publishing says what to do
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(r["ok"], false);
+        modpack::save_listing(&ctx.store.project_dir("cob").unwrap(), Some(&listing)).unwrap();
+        let r = call(&ctx, "modpack.choose", json!({ "projectId": "cob", "key": "AANobbMI", "side": "none" })).unwrap();
+        assert_eq!(r["project"]["modpack"]["choices"]["AANobbMI"], "none");
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["published"]["servers"][0]["objectsWritten"], 0);
+        let dir = std::path::PathBuf::from(r["published"]["dir"].as_str().unwrap());
+        let read = |name: &Value| -> Value { serde_json::from_slice(&std::fs::read(dir.join(name.as_str().unwrap())).unwrap()).unwrap() };
+        let client = read(&r["published"]["servers"][0]["clientManifest"]);
+        let server = read(&r["published"]["servers"][0]["serverManifests"][0][1]);
+        assert_eq!(client["archives"][0]["id"], "modpack");
+        let find = |m: &Value, path: &str| m["files"].as_array().unwrap().iter().find(|f| f["path"] == path).cloned();
+        assert_eq!(find(&server, "config/a.toml").unwrap()["sources"][0]["entry"], "overrides/config/a.toml");
+        assert_eq!(find(&server, "config/a.toml").unwrap()["sync"], "update");
+        assert!(find(&server, "resourcepacks/rp.zip").is_none() && find(&client, "resourcepacks/rp.zip").is_some());
+        assert!(find(&client, "mods/sodium.jar").is_none());
+        assert_eq!(server["loader"], json!({ "type": "fabric", "version": "0.17.2" }));
+        // taken out again
+        let r = call(&ctx, "modpack.remove", json!({ "projectId": "cob" })).unwrap();
+        assert!(r["project"]["modpack"].is_null());
     }
 
     #[test]

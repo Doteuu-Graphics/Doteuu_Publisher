@@ -25,6 +25,7 @@ pub mod hosting;
 pub mod l10n;
 pub mod loader;
 pub mod media;
+pub mod modpack;
 pub mod modrinth;
 pub mod notices;
 pub mod project;

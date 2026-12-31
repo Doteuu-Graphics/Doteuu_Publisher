@@ -178,6 +178,29 @@ fn entries(
     out
 }
 
+/// The modpack's files on every destination they go to, except what the admin's own items replace
+fn pack_entries(project: &Project, pack: &crate::modpack::Modpack, listing: &crate::modpack::Listing, entries: &mut Vec<Entry>) {
+    let mut destinations = vec![CLIENT.to_owned()];
+    destinations.extend(crate::modpack::server_targets(project));
+    for target in destinations {
+        let own = crate::modpack::own_projects(project, &target);
+        let paths: std::collections::HashSet<String> =
+            entries.iter().filter(|e| e.target == target).filter_map(|e| e.json["path"].as_str()).map(str::to_lowercase).collect();
+        let taken = |path: &str, id: Option<&str>| paths.contains(&path.to_lowercase()) || id.is_some_and(|id| own.iter().any(|o| o == id));
+        let list = crate::modpack::entries(pack, listing, &target, &taken);
+        entries.extend(list.into_iter().map(|json| Entry { target: target.clone(), json, object: None }));
+    }
+}
+
+/// `archives`, when a file of this manifest is inside the pack (MANIFEST_V1 §2.9)
+fn put_archives(manifest: &mut Map<String, Value>, project: &Project, files: &[Value]) {
+    if let Some(pack) = &project.modpack
+        && files.iter().any(|f| f["sources"][0]["archive"].is_string())
+    {
+        manifest.insert("archives".into(), json!([crate::modpack::archive_json(pack)]));
+    }
+}
+
 /// An entry for a file the admin made (stored under `objects/`)
 fn own_entry(target: &str, path: &str, bytes: Vec<u8>, name: &str) -> Entry {
     let sha = sha256_hex(&bytes);
@@ -384,6 +407,16 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         }
     };
     let mut entries = entries(project, project_dir, &l10n, &mut problems);
+    if let Some(pack) = &project.modpack {
+        match crate::modpack::listing(project, project_dir) {
+            Some(listing) => pack_entries(project, pack, &listing, &mut entries),
+            None => problems.push(Problem {
+                item: Some(pack.name.clone()),
+                target: CLIENT.into(),
+                message: "모드팩의 파일 목록이 이 PC에 없어요. 모드·플러그인 탭의 모드팩에서 \"다시 읽기\"를 눌러 주세요.".into(),
+            }),
+        }
+    }
     // hosted storage: the admin's files are served from there by absolute address (HOSTING H-002 B)
     if let Some(storage) = &project.storage {
         for e in &mut entries {
@@ -478,6 +511,7 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
     }
     let client_files = files_of(CLIENT);
     let mut counts = vec![(CLIENT.to_owned(), client_files.len())];
+    put_archives(&mut client, project, &client_files);
     client.insert("files".into(), json!(client_files));
 
     let mut servers = Vec::new();
@@ -518,6 +552,7 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         }
         let files = files_of(&t.id);
         counts.push((t.id.clone(), files.len()));
+        put_archives(&mut m, project, &files);
         m.insert("files".into(), json!(files));
         servers.push((t.id.clone(), Value::Object(m)));
     }

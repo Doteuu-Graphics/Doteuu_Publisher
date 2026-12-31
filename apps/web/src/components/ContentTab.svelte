@@ -1,11 +1,23 @@
 <script lang="ts">
-  import { call, CLIENT, formatSize, openUrl, targetName, type Item, type Project, type VersionChoice } from '../lib/api';
+  import { call, CLIENT, formatSize, modLoaderOf, openUrl, targetName, type Item, type Project, type VersionChoice } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import ModpackPanel from './ModpackPanel.svelte';
+  import ModpackPicker from './ModpackPicker.svelte';
   import ModrinthBrowser from './ModrinthBrowser.svelte';
 
   const p = $derived(app.current!);
 
   let browsing = $state(false);
+  // ---- 모드팩 ----
+  let packing = $state(false);
+  // 모드팩은 같은 로더의 모드 서버에만 넣는다
+  const takesPack = $derived(p.targets.some((t) => modLoaderOf(t.software.name)));
+  async function putPack(modrinthId: string, versionId: string) {
+    const r = await call<{ project: Project }>('modpack.put', { projectId: p.id, modrinthId, versionId });
+    app.replace(r.project);
+    packing = false;
+    check();
+  }
   let messages = $state<{ tone: 'ok' | 'warn'; text: string }[]>([]);
 
   interface Changed {
@@ -273,6 +285,20 @@
     browsing = false;
     check();
   }} />
+{:else if packing}
+  <ModpackPicker
+    fixed={p.modpack ? { id: p.modpack.projectId, title: p.modpack.name } : null}
+    current={p.modpack?.versionId}
+    action={p.modpack ? '이 버전으로 바꾸기' : '이 서버에 넣기'}
+    onpick={putPack}
+    onclose={() => (packing = false)}
+  >
+    {#snippet children(s)}
+      {#if s.minecraft !== p.minecraft || s.loader.version !== p.loader?.version}
+        <div class="note warn">이 서버의 게임·모드 로더 버전도 {s.minecraft} · {s.loader.type} {s.loader.version}(으)로 바뀌어요.</div>
+      {/if}
+    {/snippet}
+  </ModpackPicker>
 {:else}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -299,6 +325,7 @@
     onclick={() => picker?.click()}
     disabled={adding || app.busy}>{adding ? '넣는 중…' : '내 파일 넣기'}</button
   >
+  {#if takesPack && !p.modpack}<button onclick={() => (packing = true)} disabled={app.busy}>모드팩 넣기</button>{/if}
   <input bind:this={picker} type="file" accept=".jar" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
   <span class="grow"></span>
   <button class="ghost" onclick={checkUpdates} disabled={app.busy}>업데이트 확인</button>
@@ -306,6 +333,8 @@
 </div>
 
 {#each messages as m}<div class="note {m.tone} msg">{m.text}</div>{/each}
+
+{#if p.modpack}<ModpackPanel onchangeversion={() => (packing = true)} onchanged={check} />{/if}
 
 {#if issues.length}
   <div class="section-title">
@@ -350,7 +379,7 @@
   </div>
 {/if}
 
-<div class="section-title">들어 있는 것 <span class="count">{listed.length}</span></div>
+<div class="section-title">{p.modpack ? '직접 넣은 것' : '들어 있는 것'} <span class="count">{listed.length}</span></div>
 <div class="rows">
   {#each listed as item (item.id)}
     {@const notes = item.notes ?? []}

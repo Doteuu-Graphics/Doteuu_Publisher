@@ -145,6 +145,11 @@ fn server_backup(server: &Project, server_dir: &Path, base: &str, out: &mut Vec<
     if let Ok(b) = std::fs::read(server_dir.join(crate::notices::NOTICES_FILE)) {
         out.push((format!("{base}/{}", crate::notices::NOTICES_FILE), b));
     }
+    if server.modpack.is_some()
+        && let Ok(b) = std::fs::read(server_dir.join(crate::modpack::LISTING_FILE))
+    {
+        out.push((format!("{base}/{}", crate::modpack::LISTING_FILE), b));
+    }
     let tdir = server_dir.join(crate::l10n::TRANSLATIONS_DIR);
     for item in std::fs::read_dir(&tdir).into_iter().flatten().flatten() {
         for f in std::fs::read_dir(item.path()).into_iter().flatten().flatten() {
@@ -264,6 +269,12 @@ fn import_server(
     let dir = store.project_dir(&server.id)?;
     if let Some(b) = gh.file(owner, repo, branch, &format!("{base}/{}", crate::notices::NOTICES_FILE))? {
         let path = dir.join(crate::notices::NOTICES_FILE);
+        std::fs::write(&path, b).map_err(io("write", &path))?;
+    }
+    if server.modpack.is_some()
+        && let Some(b) = gh.file(owner, repo, branch, &format!("{base}/{}", crate::modpack::LISTING_FILE))?
+    {
+        let path = dir.join(crate::modpack::LISTING_FILE);
         std::fs::write(&path, b).map_err(io("write", &path))?;
     }
     for (item, is_dir) in gh

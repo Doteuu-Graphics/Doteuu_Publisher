@@ -37,6 +37,9 @@ pub struct Project {
     pub groups: Vec<Group>,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// A Modrinth modpack under the items (its file list is `modpack.json`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modpack: Option<crate::modpack::Modpack>,
     /// Client folders where the launcher removes files the manifest does not list (usually `mods`)
     #[serde(default)]
     pub client_managed: Vec<String>,
@@ -412,6 +415,7 @@ impl Project {
             targets,
             groups: Vec::new(),
             items: Vec::new(),
+            modpack: None,
             client_managed: if new.loader.is_some() {
                 vec!["mods".into()]
             } else {

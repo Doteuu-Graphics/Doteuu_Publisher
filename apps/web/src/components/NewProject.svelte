@@ -1,6 +1,22 @@
 <script lang="ts">
   import { call, hostKind, modLoaderOf, SOFTWARE_LABEL, type Project, type SoftwareName } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import ModpackPicker from './ModpackPicker.svelte';
+
+  // 모드팩으로 만들기: 게임·로더 버전과 구성은 모드팩을 따른다
+  let packing = $state(false);
+  async function createFromPack(modrinthId: string, versionId: string) {
+    const r = await call<{ project: Project }>('modpack.create', {
+      distId: app.dist!.id,
+      id,
+      name: name.trim(),
+      address: { host: host.trim(), port: port.trim() ? Number(port) : undefined },
+      modrinthId,
+      versionId,
+    });
+    await app.loadList();
+    await app.open(r.project.id);
+  }
 
   let name = $state('');
   let id = $state('');
@@ -104,6 +120,44 @@
   <h1>서버 추가</h1>
   <p class="lead muted">{app.dist?.name} 프로젝트의 런처 서버 목록에 들어가요.</p>
 
+{#snippet hostNote()}
+  {#if host.trim() && hostKind(host) === 'unreachable'}
+    <div class="note danger gap">이 PC나 집 안에서만 닿는 주소예요. 바깥 플레이어는 접속할 수 없어요.</div>
+  {:else if host.trim() && hostKind(host) === 'publicIp'}
+    <div class="note warn gap">IP 주소는 공개 배포 파일에 그대로 올라가요. 도메인을 권해요.</div>
+  {/if}
+{/snippet}
+
+{#if packing}
+  <ModpackPicker action="이 모드팩으로 만들기" ready={!!name.trim() && !!id && !!host.trim()} onpick={createFromPack} onclose={() => (packing = false)}>
+    {#snippet children(s)}
+      <div class="group">
+        <div class="item-row">
+          <div class="text"><span class="title">서버 이름</span><span class="desc">런처의 서버 목록에 보여요</span></div>
+          <input bind:value={name} placeholder="친구들 서버" />
+        </div>
+        <div class="item-row">
+          <div class="text"><span class="title">식별자</span><span class="desc">영문·숫자, 나중에 바꾸지 않아요</span></div>
+          <input bind:value={id} oninput={() => (idTouched = true)} placeholder={s.slug} class="mono" />
+        </div>
+        <div class="item-row">
+          <div class="text"><span class="title">접속 주소</span></div>
+          <input bind:value={host} placeholder="play.example.com" />
+          <input class="port" bind:value={port} inputmode="numeric" placeholder="25565" />
+        </div>
+      </div>
+      {@render hostNote()}
+    {/snippet}
+  </ModpackPicker>
+{:else}
+  <button class="item-row pack" onclick={() => (packing = true)}>
+    <div class="text">
+      <span class="title">Modrinth 모드팩으로 만들기</span>
+      <span class="desc">모드팩을 고르면 서버용 파일과 플레이어용 파일을 알아서 나눠 넣어요.</span>
+    </div>
+    <span class="chip accent">간편</span>
+  </button>
+
   <div class="section-title">기본</div>
   <div class="group">
     <div class="item-row">
@@ -159,11 +213,7 @@
       </div>
     {/if}
   </div>
-  {#if host.trim() && hostKind(host) === 'unreachable'}
-    <div class="note danger gap">이 PC나 집 안에서만 닿는 주소예요. 바깥 플레이어는 접속할 수 없어요.</div>
-  {:else if host.trim() && hostKind(host) === 'publicIp'}
-    <div class="note warn gap">IP 주소는 공개 배포 파일에 그대로 올라가요. 도메인을 권해요.</div>
-  {/if}
+  {@render hostNote()}
 
   <div class="section-title">
     <span class="grow">구성</span>
@@ -217,6 +267,7 @@
     <button onclick={() => (app.creating = false)}>취소</button>
     <button class="primary big" onclick={create} disabled={app.busy || !name.trim() || !id || !host.trim() || (loader !== 'none' && !loaderVersion.trim())}>만들기</button>
   </div>
+{/if}
 </div>
 
 <style>
@@ -236,6 +287,12 @@
   }
   .item-row input.port {
     width: 90px;
+  }
+  .pack {
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    color: inherit;
   }
   .toggle {
     cursor: pointer;

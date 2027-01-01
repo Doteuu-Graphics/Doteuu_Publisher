@@ -53,6 +53,8 @@ struct Entry {
     target: String,
     json: Value,
     object: Option<(String, Vec<u8>)>,
+    /// Goes to the work repository instead of `objects/` (crate::work)
+    private: bool,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -143,8 +145,21 @@ fn entries(
                 continue;
             }
             let patched = l10n.patched.get(&(item.id.clone(), p.target.clone()));
+            if item.private {
+                let why = if p.target == CLIENT {
+                    Some("비공개 파일은 플레이어에게 보낼 수 없어요(런처는 로그인 없이 받아요). 서버에만 두거나 비공개를 꺼 주세요.")
+                } else if project.private_files.repo.is_none() {
+                    Some("비공개 파일을 두려면 프로젝트 설정에서 작업 저장소를 먼저 정하세요.")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    problems.push(problem(why.to_owned()));
+                    continue;
+                }
+            }
             match entry(project_dir, &item.source, &item.name, p, patched) {
-                Ok(e) => out.push(e),
+                Ok(e) => out.push(Entry { private: item.private, ..e }),
                 Err(e) => problems.push(problem(e.to_string())),
             }
         }
@@ -188,7 +203,7 @@ fn pack_entries(project: &Project, pack: &crate::modpack::Modpack, listing: &cra
             entries.iter().filter(|e| e.target == target).filter_map(|e| e.json["path"].as_str()).map(str::to_lowercase).collect();
         let taken = |path: &str, id: Option<&str>| paths.contains(&path.to_lowercase()) || id.is_some_and(|id| own.iter().any(|o| o == id));
         let list = crate::modpack::entries(pack, listing, &target, &taken);
-        entries.extend(list.into_iter().map(|json| Entry { target: target.clone(), json, object: None }));
+        entries.extend(list.into_iter().map(|json| Entry { target: target.clone(), json, object: None, private: false }));
     }
 }
 
@@ -216,6 +231,7 @@ fn own_entry(target: &str, path: &str, bytes: Vec<u8>, name: &str) -> Entry {
         target: target.to_owned(),
         json,
         object: Some((sha, bytes)),
+        private: false,
     }
 }
 
@@ -322,6 +338,7 @@ fn entry(
         target: p.target.clone(),
         json: Value::Object(m),
         object,
+        private: false,
     })
 }
 
@@ -358,6 +375,8 @@ struct Built {
     client: Value,
     servers: Vec<(String, Value)>,
     objects: Vec<(String, Vec<u8>)>,
+    /// Files for the work repository only
+    private: Vec<(String, Vec<u8>)>,
     counts: Vec<(String, usize)>,
 }
 
@@ -418,11 +437,15 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         }
     }
     // hosted storage: the admin's files are served from there by absolute address (HOSTING H-002 B)
-    if let Some(storage) = &project.storage {
-        for e in &mut entries {
-            if let Some((sha, _)) = &e.object {
-                e.json["sources"] = json!([{ "url": storage.object_url(crate::github::WEB, sha) }]);
-            }
+    for e in &mut entries {
+        let Some((sha, _)) = &e.object else { continue };
+        let url = if e.private {
+            project.private_files.url(sha)
+        } else {
+            project.storage.as_ref().map(|s| s.object_url(crate::github::WEB, sha))
+        };
+        if let Some(url) = url {
+            e.json["sources"] = json!([{ "url": url }]);
         }
     }
     let mut destinations: Vec<(String, Vec<String>)> = vec![(CLIENT.into(), project.client_managed.clone())];
@@ -556,7 +579,11 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         m.insert("files".into(), json!(files));
         servers.push((t.id.clone(), Value::Object(m)));
     }
-    let mut objects: Vec<(String, Vec<u8>)> = entries.into_iter().filter_map(|e| e.object).collect();
+    let (private, public): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| e.private);
+    let mut private: Vec<(String, Vec<u8>)> = private.into_iter().filter_map(|e| e.object).collect();
+    private.sort_by(|a, b| a.0.cmp(&b.0));
+    private.dedup_by(|a, b| a.0 == b.0);
+    let mut objects: Vec<(String, Vec<u8>)> = public.into_iter().filter_map(|e| e.object).collect();
     objects.sort_by(|a, b| a.0.cmp(&b.0));
     objects.dedup_by(|a, b| a.0 == b.0);
     // launcher decoration (Core C-7): files become objects with a hash, links stay links
@@ -646,6 +673,7 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         client: Value::Object(client),
         servers,
         objects,
+        private,
         counts,
     })
 }
@@ -901,9 +929,24 @@ fn dist_servers(store: &crate::store::Store, dist: &Dist) -> Result<Vec<(Project
         .map(|id| {
             let mut p = store.load(id)?;
             p.storage = dist.storage.clone();
+            p.private_files = crate::work::PrivateFiles { repo: dist.work.clone(), ids: dist.private_ids.clone() };
             Ok((p, store.project_dir(id)?))
         })
         .collect()
+}
+
+/// The files that go to the work repository only, sha256 → bytes. Problems are reported by
+/// `check_dist`; a server that has some gives nothing here.
+pub fn private_objects(store: &crate::store::Store, dist: &Dist) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut out = std::collections::BTreeMap::new();
+    for (p, dir) in dist_servers(store, dist)? {
+        if crate::work::has_private(&p)
+            && let Ok(built) = build(&p, &dir, "")
+        {
+            out.extend(built.private);
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// Problems in every server of the project
@@ -1057,6 +1100,7 @@ mod tests {
             },
             placements: planned.placements,
             notes: planned.notes,
+            private: false,
         });
         std::fs::create_dir_all(dir.join("files/dot")).unwrap();
         std::fs::write(dir.join("files/options.txt"), "lang:ko_kr\n").unwrap();
@@ -1077,6 +1121,7 @@ mod tests {
                     file: None,
                 }],
                 notes: Vec::new(),
+                private: false,
             });
         }
         p
@@ -1124,6 +1169,7 @@ mod tests {
                         source: ItemSource::Modrinth { project_id: id.into(), slug: id.into(), project_type: "mod".into(), license: None },
                         placements: planned.placements,
                         notes: planned.notes,
+                        private: false,
                     });
                 }
             }

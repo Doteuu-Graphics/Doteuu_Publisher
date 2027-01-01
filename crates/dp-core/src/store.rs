@@ -144,10 +144,14 @@ impl Store {
     }
 
     /// Moves a folder into `<root>/trash/<kind>/<id>-<time>` (kept; the admin empties the trash)
-    fn to_trash(&self, dir: &Path, kind: &str, id: &str) -> Result<PathBuf> {
+    pub(crate) fn to_trash(&self, dir: &Path, kind: &str, id: &str) -> Result<PathBuf> {
         let trash = self.root.join("trash").join(kind);
         std::fs::create_dir_all(&trash).map_err(io("create folder", &trash))?;
-        let target = trash.join(format!("{id}-{}", crate::time::now_rfc3339().replace(':', "-")));
+        let name = format!("{id}-{}", crate::time::now_rfc3339().replace(':', "-"));
+        let target = (1..)
+            .map(|n| trash.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
+            .find(|t| !t.exists())
+            .expect("some name is free");
         std::fs::rename(dir, &target).map_err(io("move to trash", dir))?;
         Ok(target)
     }

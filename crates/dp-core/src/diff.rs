@@ -114,36 +114,62 @@ pub fn snapshot(out: &Path) -> Snapshot {
     snap
 }
 
-/// Every sha256 the publish folder's `distribution.json` and its manifests point at (the
-/// admin's own files and images are stored under their sha256)
+/// Hashes of every stored file the published distribution uses, its manifests included
 pub fn referenced_objects(out: &Path) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    fn walk(v: &Value, found: &mut BTreeSet<String>) {
-        match v {
-            Value::Object(m) => {
-                if let Some(Value::String(h)) = m.get("sha256") {
-                    found.insert(h.clone());
-                }
-                m.values().for_each(|x| walk(x, found));
-            }
-            Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
-            _ => {}
-        }
-    }
-    let Some(doc) = std::fs::read(out.join("distribution.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-    else {
-        return found;
-    };
-    walk(&doc, &mut found);
+    referenced(out, "sha256")
+}
+
+/// Every address the published distribution names
+pub fn referenced_urls(out: &Path) -> BTreeSet<String> {
+    referenced(out, "url")
+}
+
+/// The manifests `distribution.json` names, as (name, sha256)
+pub fn manifest_refs(doc: &Value) -> Vec<(String, String)> {
+    let mut found = Vec::new();
     for server in doc["servers"].as_array().into_iter().flatten() {
         for channel in server["channels"].as_array().into_iter().flatten() {
             let mut refs = vec![&channel["manifest"], &channel["serverManifest"]];
             refs.extend(channel["targets"].as_array().into_iter().flatten().map(|t| &t["serverManifest"]));
-            for r in refs {
-                if let Some(m) = read_local(out, r) {
-                    walk(&m, &mut found);
+            found.extend(refs.into_iter().filter_map(|r| Some((r["url"].as_str()?.to_owned(), r["hashes"]["sha256"].as_str()?.to_owned()))));
+        }
+    }
+    found
+}
+
+/// Manifests the published distribution names that are not in the folder: what is in use is then
+/// not known, and nothing may be deleted
+pub fn missing_manifests(out: &Path) -> usize {
+    let doc = std::fs::read(out.join("distribution.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    manifest_refs(&doc.unwrap_or_default())
+        .iter()
+        .filter(|(url, _)| read_local(out, &serde_json::json!({ "url": url })).is_none())
+        .count()
+}
+
+/// Values of `key` anywhere in `distribution.json` and the manifests it names
+fn referenced(out: &Path, key: &str) -> BTreeSet<String> {
+    fn walk(v: &Value, key: &str, found: &mut BTreeSet<String>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(Value::String(h)) = m.get(key) {
+                    found.insert(h.clone());
                 }
+                m.values().for_each(|x| walk(x, key, found));
             }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, key, found)),
+            _ => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    let Some(doc) = std::fs::read(out.join("distribution.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return found;
+    };
+    walk(&doc, key, &mut found);
+    for (url, _) in manifest_refs(&doc) {
+        if let Some(m) = read_local(out, &serde_json::json!({ "url": url })) {
+            walk(&m, key, &mut found);
         }
     }
     found

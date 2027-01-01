@@ -100,7 +100,19 @@ pub fn pull(gh: &GitHub, storage: &Storage, publish_dir: &Path) -> Result<bool> 
         Some(bytes) => {
             std::fs::create_dir_all(publish_dir).map_err(io("create folder", publish_dir))?;
             let path = publish_dir.join("distribution.json");
+            let doc = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
             std::fs::write(&path, bytes).map_err(io("write", &path))?;
+            // manifests another PC published: what changed and which files are in use is read from them
+            for (name, sha) in crate::diff::manifest_refs(&doc) {
+                let ours = ["client-", "server-"].iter().any(|p| name == format!("{p}{sha}.json"));
+                let path = publish_dir.join(&name);
+                if !ours || check_name(&name, "manifest").is_err() || path.exists() {
+                    continue;
+                }
+                if let Some(b) = gh.file(owner, repo, branch, &name)?.filter(|b| crate::work::sha(b) == sha) {
+                    std::fs::write(&path, b).map_err(io("write", &path))?;
+                }
+            }
             Ok(true)
         }
         None => Ok(false),
@@ -179,6 +191,15 @@ pub fn backup_files(store: &Store, dist: &Dist) -> Result<Vec<(String, Vec<u8>)>
         server_backup(&server, &store.project_dir(id)?, &format!("{base}/servers/{id}"), &mut out);
     }
     Ok(out)
+}
+
+/// The public copy of a project that now has a private work repository: taken out of the public one
+/// at the next publish, so it neither goes stale nor shows more than it has to
+pub fn old_backup(gh: &GitHub, storage: &Storage, id: &str) -> Result<Vec<String>> {
+    let Storage::GitHub { owner, repo, branch, .. } = storage;
+    let Some(head) = gh.head(owner, repo, branch)? else { return Ok(Vec::new()) };
+    let base = format!("{BACKUP_DIR}/projects/{id}/");
+    Ok(gh.tree(owner, repo, &head)?.into_iter().map(|f| f.path).filter(|p| p.starts_with(&base)).collect())
 }
 
 /// Only the notices part of the backup (the quick notice path)
@@ -356,6 +377,14 @@ pub fn import(gh: &GitHub, store: &Store, owner: &str, repo: &str, branch: &str,
     });
     dist.publish_dir = "publish".into();
     store.create_dist(&dist)?;
+    // this PC now knows what is published there
+    if let Some(at) = gh
+        .file(owner, repo, branch, "distribution.json")?
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["updatedAt"].as_str().map(str::to_owned))
+    {
+        crate::work::note_published(store, id, &at)?;
+    }
     Ok(dist)
 }
 
@@ -394,6 +423,7 @@ pub fn upload(
     names: &[String],
     updated_at: &str,
     backup: &[(String, Vec<u8>)],
+    remove: &[String],
     progress: &dyn Fn(&str),
 ) -> Result<Uploaded> {
     let info = checked_repo(gh, storage)?;
@@ -442,7 +472,7 @@ pub fn upload(
     // Pages serves files as they are (no Jekyll build)
     files.push((".nojekyll".into(), Vec::new()));
     files.extend(backup.iter().cloned());
-    let commit = gh.commit_files(owner, repo, branch, &files, &format!("publish: {updated_at}"))?;
+    let commit = gh.commit_changes(owner, repo, branch, &files, remove, &format!("publish: {updated_at}"), None)?;
     progress("Pages 확인");
     let pages = match gh.pages(owner, repo)? {
         Some(p) => Some(p),
@@ -494,6 +524,9 @@ pub(crate) mod tests {
         pub release: bool,
         /// `o/r` exists (tests that create it start with false)
         pub created: bool,
+        /// `o/w`: a private repository with the same routes
+        pub work: Option<Box<Fake>>,
+        pub private: bool,
     }
 
     pub fn serve(state: Arc<Mutex<Fake>>, token: &'static str) -> String {
@@ -512,8 +545,13 @@ pub(crate) mod tests {
                 let (status, out) = if !authed {
                     (401, json!({ "message": "Bad credentials" }))
                 } else {
-                    route(&state, &method, &url, &body)
+                    route(&mut state.lock().unwrap(), &method, &url, &body)
                 };
+                if let Some(raw) = out["raw"].as_array() {
+                    let bytes: Vec<u8> = raw.iter().map(|b| b.as_u64().unwrap() as u8).collect();
+                    let _ = req.respond(tiny_http::Response::from_data(bytes));
+                    continue;
+                }
                 let _ = req.respond(
                     tiny_http::Response::from_data(serde_json::to_vec(&out).unwrap()).with_status_code(status),
                 );
@@ -522,10 +560,20 @@ pub(crate) mod tests {
         addr
     }
 
-    fn route(state: &Arc<Mutex<Fake>>, method: &str, url: &str, body: &[u8]) -> (u16, Value) {
+    /// Numbers the assets by name, so ids stay the same between requests
+    fn asset_id(name: &str) -> u64 {
+        u64::from_str_radix(&name[..8], 16).unwrap()
+    }
+
+    fn route(s: &mut Fake, method: &str, url: &str, body: &[u8]) -> (u16, Value) {
+        if url.starts_with("/repos/o/w") {
+            return match &mut s.work {
+                Some(w) => route(w, method, &url.replacen("/repos/o/w", "/repos/o/r", 1), body),
+                None => (404, json!({ "message": "Not Found" })),
+            };
+        }
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
-        let mut s = state.lock().unwrap();
         let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let path = url.split('?').next().unwrap();
         match (method, path) {
@@ -541,6 +589,10 @@ pub(crate) mod tests {
                 (200, json!(list))
             }
             ("POST", "/user/repos") => {
+                if v["name"] == "w" && v["private"] == true && s.work.is_none() {
+                    s.work = Some(Box::new(Fake { private: true, head: Some("c1".into()), commits: 1, ..Fake::default() }));
+                    return (201, json!({ "full_name": "o/w", "default_branch": "main", "html_url": "https://github.com/o/w" }));
+                }
                 if v["name"] != "r" || s.created {
                     return (422, json!({ "message": "name already exists" }));
                 }
@@ -555,7 +607,7 @@ pub(crate) mod tests {
             }
             ("GET", "/repos/o/r") => (
                 200,
-                json!({ "full_name": "o/r", "default_branch": "main", "private": false, "permissions": { "push": true }, "html_url": "https://github.com/o/r" }),
+                json!({ "full_name": "o/r", "default_branch": "main", "private": s.private, "permissions": { "push": true }, "html_url": "https://github.com/o/r" }),
             ),
             ("GET", "/repos/o/r/git/ref/heads/main") => match &s.head {
                 Some(h) => (200, json!({ "object": { "sha": h } })),
@@ -571,7 +623,11 @@ pub(crate) mod tests {
             ("GET", p) if p.starts_with("/repos/o/r/contents/") => {
                 let path = &p["/repos/o/r/contents/".len()..];
                 if let Some(f) = s.files.get(path) {
-                    return (200, json!({ "content": b64.encode(f) }));
+                    if f.len() > 1_000_000 {
+                        // as GitHub answers for files over 1 MB
+                        return (200, json!({ "content": "", "encoding": "none", "sha": crate::work::sha(f) }));
+                    }
+                    return (200, json!({ "content": b64.encode(f), "encoding": "base64" }));
                 }
                 // a folder: its direct children
                 let prefix = format!("{path}/");
@@ -616,7 +672,7 @@ pub(crate) mod tests {
                     .map(|e| {
                         (
                             e["path"].as_str().unwrap().to_owned(),
-                            e["sha"].as_str().unwrap().to_owned(),
+                            e["sha"].as_str().unwrap_or_default().to_owned(),
                         )
                     })
                     .collect();
@@ -626,11 +682,30 @@ pub(crate) mod tests {
             ("POST", "/repos/o/r/git/commits") => {
                 let tree = v["tree"].as_str().unwrap().to_owned();
                 for (path, blob) in s.trees.get(&tree).cloned().unwrap() {
+                    if blob.is_empty() {
+                        assert!(s.files.remove(&path).is_some(), "{path} is not there to delete");
+                        continue;
+                    }
                     let bytes = s.blobs[&blob].clone();
                     s.files.insert(path, bytes);
                 }
                 s.commits += 1;
                 (201, json!({ "sha": format!("c{}", s.commits) }))
+            }
+            ("GET", p) if p.starts_with("/repos/o/r/git/trees/") => {
+                let list: Vec<Value> = s
+                    .files
+                    .iter()
+                    .map(|(p, b)| json!({ "path": p, "type": "blob", "sha": crate::work::sha(b) }))
+                    .collect();
+                (200, json!({ "tree": list, "truncated": false }))
+            }
+            ("GET", p) if p.starts_with("/repos/o/r/git/blobs/") => {
+                let sha = p.rsplit('/').next().unwrap();
+                match s.files.values().find(|b| crate::work::sha(b) == sha) {
+                    Some(b) => (200, json!({ "content": b64.encode(b), "encoding": "base64" })),
+                    None => (404, json!({})),
+                }
             }
             ("PATCH", "/repos/o/r/git/refs/heads/main") => {
                 s.head = v["sha"].as_str().map(str::to_owned);
@@ -652,7 +727,7 @@ pub(crate) mod tests {
                 let list: Vec<Value> = s
                     .assets
                     .iter()
-                    .map(|(n, b)| json!({ "name": n, "size": b.len() }))
+                    .map(|(n, b)| json!({ "name": n, "size": b.len(), "id": asset_id(n) }))
                     .collect();
                 (200, json!(list))
             }
@@ -663,6 +738,18 @@ pub(crate) mod tests {
                 }
                 s.assets.insert(name, body.to_vec());
                 (201, json!({}))
+            }
+            (m, p) if p.starts_with("/repos/o/r/releases/assets/") => {
+                let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
+                let Some(name) = s.assets.keys().find(|n| asset_id(n) == id).cloned() else { return (404, json!({})) };
+                match m {
+                    "GET" => (200, json!({ "raw": s.assets[&name] })),
+                    "DELETE" => {
+                        s.assets.remove(&name);
+                        (204, json!({}))
+                    }
+                    _ => (404, json!({})),
+                }
             }
             ("GET", "/repos/o/r/pages") => {
                 if s.pages {

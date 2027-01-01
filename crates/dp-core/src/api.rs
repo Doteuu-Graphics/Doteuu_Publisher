@@ -30,6 +30,8 @@ pub struct Ctx {
     pub github: Endpoints,
     /// What the running publish is doing (shown while it runs; `publish.progress`)
     pub progress: std::sync::Mutex<Option<String>>,
+    /// Publishing, saving and taking over work happen one at a time
+    busy: std::sync::Mutex<()>,
     /// The publisher's own updates (`update.*`)
     pub updater: crate::app_update::Updater,
 }
@@ -42,6 +44,7 @@ impl Ctx {
             secrets: Box::new(OsSecrets::new(test.as_deref())),
             github: Endpoints::default(),
             progress: std::sync::Mutex::new(None),
+            busy: std::sync::Mutex::new(()),
             updater: crate::app_update::Updater::new(false),
             store,
         }
@@ -90,7 +93,11 @@ struct ByDist {
 }
 
 /// Publishes a project (all its servers) and uploads it when it has a repository
-fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
+///
+/// Stops with `stale` when another PC saved or published something this PC has not seen: publishing
+/// would bring back this PC's older servers. `force` is the admin saying so.
+fn publish_run(ctx: &Ctx, dist_id: &str, force: bool) -> Result<Value> {
+    let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
     struct Clear<'a>(&'a Ctx);
     impl Drop for Clear<'_> {
         fn drop(&mut self) {
@@ -99,12 +106,33 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
     }
     let _clear = Clear(ctx);
     let step = |text: &str| *ctx.progress.lock().expect("progress lock") = Some(text.to_owned());
-    let dist = ctx.store.load_dist(dist_id)?;
+    let mut dist = ctx.store.load_dist(dist_id)?;
     let out = ctx.store.dist_publish_dir(&dist)?;
-    let gh = match &dist.storage {
-        Some(_) => Some(ctx.github_client()?),
-        None => None,
+    let gh = match (&dist.storage, &dist.work) {
+        (None, None) => None,
+        _ => Some(ctx.github_client()?),
     };
+    if let Some(gh) = gh.as_ref().filter(|_| !force) {
+        step("다른 PC의 작업 확인하는 중");
+        if let Some(stale) = stale(ctx, gh, &dist)? {
+            return Ok(json!({ "ok": false, "problems": [], "stale": stale }));
+        }
+    }
+    // private files go up first: the manifests name them by their id there
+    if let (Some(gh), Some(w)) = (&gh, &dist.work) {
+        let problems = export::check_dist(&ctx.store, &dist)?;
+        if !problems.is_empty() {
+            return Ok(json!({ "ok": false, "problems": problems }));
+        }
+        let files = export::private_objects(&ctx.store, &dist)?;
+        if !files.is_empty() {
+            crate::work::check_repo(gh, w)?;
+            let readers: Vec<_> = files.iter().map(|(n, b)| (n.clone(), move || Ok(b.clone()))).collect();
+            let refs: Vec<(String, &dyn Fn() -> Result<Vec<u8>>)> =
+                readers.iter().map(|(n, f)| (n.clone(), f as &dyn Fn() -> Result<Vec<u8>>)).collect();
+            dist.private_ids = crate::work::put_assets(gh, w, &refs, &step)?;
+        }
+    }
     // keep what the repository has: start from the hosted distribution.json
     if let (Some(gh), Some(storage)) = (&gh, &dist.storage) {
         step("저장소의 지금 내용 받는 중");
@@ -115,6 +143,20 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
     match export::publish_dist(&ctx.store, &dist) {
         Ok(r) => {
             let changes = crate::diff::diff(&before, &crate::diff::snapshot(&out));
+            let private = match dist.work {
+                Some(_) => crate::work::private_hashes(&ctx.store, &dist)?,
+                None => Default::default(),
+            };
+            // left from a publish before they were marked private
+            for sha in &private {
+                let _ = std::fs::remove_file(out.join("objects").join(&sha[..2]).join(sha));
+            }
+            // with a work repository the project itself is not kept in the public one
+            let (backup, old) = match (&dist.work, &gh, &dist.storage) {
+                (None, _, _) => (crate::hosting::backup_files(&ctx.store, &dist)?, Vec::new()),
+                (Some(_), Some(gh), Some(s)) => (Vec::new(), crate::hosting::old_backup(gh, s, &dist.id)?),
+                _ => Default::default(),
+            };
             let uploaded = match (&gh, &dist.storage) {
                 (Some(gh), Some(storage)) => Some(crate::hosting::upload(
                     gh,
@@ -122,17 +164,82 @@ fn publish_run(ctx: &Ctx, dist_id: &str) -> Result<Value> {
                     &out,
                     &r.files(),
                     &r.updated_at,
-                    &crate::hosting::backup_files(&ctx.store, &dist)?,
+                    &backup,
+                    &old,
                     &step,
                 )?),
                 _ => None,
             };
+            crate::work::note_published(&ctx.store, &dist.id, &r.updated_at)?;
             record_history(ctx, &dist.id, &r.updated_at, &changes, &out);
-            Ok(json!({ "ok": true, "published": r, "uploaded": uploaded, "changes": changes }))
+            let exposed = match (&gh, &dist.storage) {
+                (Some(gh), Some(s)) if !private.is_empty() => exposed(gh, s, &private)?.len(),
+                _ => 0,
+            };
+            // what was published is also what another PC should go on with
+            let work = match (&gh, &dist.work) {
+                (Some(gh), Some(_)) => Some(match crate::work::save(gh, &ctx.store, &dist, force, &step) {
+                    Ok(s) => to(&s),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }),
+                _ => None,
+            };
+            Ok(json!({ "ok": true, "published": r, "uploaded": uploaded, "changes": changes, "exposed": exposed, "work": work }))
         }
         Err(DistPublishError::Problems(list)) => Ok(json!({ "ok": false, "problems": list })),
         Err(DistPublishError::Failed(e)) => Err(e),
     }
+}
+
+/// Something newer than what this PC has: `{ kind: "work" | "published", at }`
+fn stale(ctx: &Ctx, gh: &GitHub, dist: &Dist) -> Result<Option<Value>> {
+    use crate::work::Standing;
+    if dist.work.is_some() {
+        let s = crate::work::status(Some(gh), &ctx.store, dist)?;
+        if matches!(s.standing, Standing::Behind | Standing::Diverged) {
+            return Ok(Some(json!({ "kind": "work", "at": s.saved_at, "standing": s.standing })));
+        }
+    }
+    if let Some(crate::hosting::Storage::GitHub { owner, repo, branch, .. }) = &dist.storage
+        && let Some(bytes) = gh.file(owner, repo, branch, "distribution.json")?
+        && let Ok(hosted) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(at) = crate::work::unseen_publish(&ctx.store, dist, &hosted)
+    {
+        return Ok(Some(json!({ "kind": "published", "at": at })));
+    }
+    Ok(None)
+}
+
+/// Release files of the public repository that are marked private now: (id, size)
+fn exposed(gh: &GitHub, storage: &crate::hosting::Storage, private: &std::collections::BTreeSet<String>) -> Result<Vec<(u64, u64)>> {
+    let crate::hosting::Storage::GitHub { owner, repo, branch, release } = storage;
+    let rel = gh.release(owner, repo, release, branch)?;
+    Ok(gh.asset_ids(owner, repo, rel.id)?.into_iter().filter(|(n, _)| private.contains(n)).map(|(_, v)| v).collect())
+}
+
+/// Deletes the public copies of files that are marked private. Only once nothing published names
+/// them there any more.
+fn purge_private(ctx: &Ctx, dist_id: &str) -> Result<Value> {
+    let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
+    let dist = ctx.store.load_dist(dist_id)?;
+    let storage = dist.storage.as_ref().ok_or_else(|| invalid("이 프로젝트는 GitHub에 올리지 않아요"))?;
+    let gh = ctx.github_client()?;
+    let out = ctx.store.dist_publish_dir(&dist)?;
+    crate::hosting::pull(&gh, storage, &out)?;
+    let private = crate::work::private_hashes(&ctx.store, &dist)?;
+    if crate::diff::missing_manifests(&out) > 0 {
+        return Err(invalid("지금 게시된 명세를 다 읽지 못했어요. 잠시 뒤 다시 시도하세요."));
+    }
+    let urls = crate::diff::referenced_urls(&out);
+    if private.iter().any(|h| urls.contains(&storage.object_url(crate::github::WEB, h))) {
+        return Err(invalid("지금 게시된 배포가 아직 공개 저장소의 파일을 써요. 먼저 다시 게시하세요."));
+    }
+    let crate::hosting::Storage::GitHub { owner, repo, .. } = storage;
+    let list = exposed(&gh, storage, &private)?;
+    for (id, _) in &list {
+        gh.delete_asset(owner, repo, *id)?;
+    }
+    Ok(json!({ "deleted": list.len() }))
 }
 
 /// The project's last publishes, newest first (`publish-history.json` in its folder)
@@ -178,6 +285,13 @@ fn record_history(ctx: &Ctx, dist_id: &str, at: &str, changes: &[crate::diff::Se
 fn cleanup(ctx: &Ctx, dist_id: &str, apply: bool) -> Result<Value> {
     let dist = ctx.store.load_dist(dist_id)?;
     let out = ctx.store.dist_publish_dir(&dist)?;
+    if let Some(storage) = &dist.storage {
+        // what is in use is what the repository serves, not what this PC published last
+        crate::hosting::pull(&ctx.github_client()?, storage, &out)?;
+    }
+    if apply && crate::diff::missing_manifests(&out) > 0 {
+        return Err(invalid("지금 게시된 명세를 다 읽지 못해서 쓰는 파일을 알 수 없어요. 잠시 뒤 다시 시도하세요."));
+    }
     let mut keep = crate::diff::referenced_objects(&out);
     for h in read_history(ctx, dist_id).iter().take(KEEP_PUBLISHES) {
         keep.extend(h["objects"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
@@ -234,6 +348,9 @@ fn sync_notices(ctx: &Ctx, server_id: &str) -> Value {
         let gh = match &dist.storage {
             Some(storage) => {
                 let gh = ctx.github_client()?;
+                if stale(ctx, &gh, &dist)?.is_some() {
+                    return Err(invalid("다른 PC에서 저장하거나 게시한 더 새 내용이 있어요. 먼저 받은 뒤 공지를 다시 저장하세요."));
+                }
                 crate::hosting::pull(&gh, storage, &out)?;
                 Some((gh, storage))
             }
@@ -246,13 +363,25 @@ fn sync_notices(ctx: &Ctx, server_id: &str) -> Value {
         match gh {
             None => Ok(json!({ "published": "local", "dir": out.display().to_string() })),
             Some((gh, storage)) => {
+                let backup = match dist.work {
+                    Some(_) => Vec::new(),
+                    None => crate::hosting::notices_backup(&ctx.store, &dist)?,
+                };
                 let commit = crate::hosting::upload_notices(
                     &gh,
                     storage,
                     &out,
                     &names,
-                    &crate::hosting::notices_backup(&ctx.store, &dist)?,
+                    &backup,
                 )?;
+                if changed
+                    && let Some(at) = std::fs::read(out.join("distribution.json"))
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                        .and_then(|v| v["updatedAt"].as_str().map(str::to_owned))
+                {
+                    crate::work::note_published(&ctx.store, &dist.id, &at)?;
+                }
                 Ok(json!({ "published": "github", "commit": commit }))
             }
         }
@@ -315,9 +444,11 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
     std::fs::write(&file, &bytes).map_err(crate::error::io("write", &file))?;
     let mut old_version = None;
     let mut old_path = None;
+    let mut was_private = false;
     if let Some(at) = old {
         // keep how it was: optional group on the client, sync policy
         let before = project.items.remove(at);
+        was_private = before.private;
         for pl in &mut placements {
             if let Some(o) = before.placements.iter().find(|o| o.target == pl.target) {
                 pl.group = o.group.clone();
@@ -335,7 +466,8 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
         source: ItemSource::Local { path: path.clone(), version: info.version.clone(), mod_id: info.id.clone() },
         placements,
         notes: note_list,
-    });
+        private: was_private,
+            });
     store.save(&project)?;
     if let Some(old_path) = old_path.filter(|o| *o != path) {
         remove_jar_copy(store, &project, &old_path)?;
@@ -348,6 +480,97 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
         "targets": added.placements.iter().map(|p| p.target.clone()).collect::<Vec<_>>(),
         "replaced": old_version.map(|v| json!({ "from": v })),
     }))
+}
+
+/// The private work repository (crate::work)
+fn work_call(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
+    use crate::dist::WorkRepo;
+    use crate::work;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Q {
+        #[serde(default)]
+        dist_id: String,
+        #[serde(default)]
+        owner: String,
+        #[serde(default)]
+        repo: String,
+        #[serde(default)]
+        force: bool,
+        /// Ask GitHub too, not only this PC
+        #[serde(default)]
+        ask: bool,
+    }
+    struct Clear<'a>(&'a Ctx);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            *self.0.progress.lock().expect("progress lock") = None;
+        }
+    }
+    let store = &ctx.store;
+    let q: Q = params(p)?;
+    if method == "work.status" {
+        let dist = store.load_dist(&q.dist_id)?;
+        if dist.work.is_none() {
+            return Ok(Value::Null);
+        }
+        let gh = if q.ask { Some(ctx.github_client()?) } else { None };
+        return Ok(to(&work::status(gh.as_ref(), store, &dist)?));
+    }
+    let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
+    let _clear = Clear(ctx);
+    let step = |text: &str| *ctx.progress.lock().expect("progress lock") = Some(text.to_owned());
+    let gh = ctx.github_client()?;
+    let named = || -> Result<WorkRepo> {
+        let info = gh.repo(&q.owner, &q.repo)?;
+        let w = WorkRepo { owner: q.owner.clone(), repo: q.repo.clone(), branch: info.default_branch };
+        work::check_repo(&gh, &w)?;
+        Ok(w)
+    };
+    match method {
+        "work.create" => {
+            let info = gh.create_repo(q.repo.trim(), true)?;
+            let (owner, name) = info.full_name.split_once('/').unwrap_or_default();
+            Ok(json!({ "owner": owner, "name": name }))
+        }
+        "work.set" => {
+            let mut dist = store.load_dist(&q.dist_id)?;
+            dist.work = Some(named()?);
+            dist.schema_version = dist.schema_version.max(2);
+            store.save_dist(&dist)?;
+            Ok(to(&dist))
+        }
+        "work.unset" => {
+            let mut dist = store.load_dist(&q.dist_id)?;
+            for id in &dist.servers {
+                let server = store.load(id)?;
+                if work::has_private(&server) {
+                    return Err(invalid(format!("{}에 비공개 파일이 있어요. 비공개를 끄거나 뺀 뒤에 연결을 끊으세요.", server.name)));
+                }
+            }
+            dist.work = None;
+            dist.schema_version = 1;
+            store.save_dist(&dist)?;
+            Ok(to(&dist))
+        }
+        "work.save" => Ok(to(&work::save(&gh, store, &store.load_dist(&q.dist_id)?, q.force, &step)?)),
+        "work.load" => {
+            let dist = store.load_dist(&q.dist_id)?;
+            let w = dist.work.ok_or_else(|| invalid("이 프로젝트에는 작업 저장소가 없어요."))?;
+            Ok(to(&work::load(&gh, store, &w, &q.dist_id, q.force, &step)?))
+        }
+        "work.list" => {
+            let w = named()?;
+            let here: Vec<String> = store.dists().into_iter().map(|d| d.id).collect();
+            let list: Vec<Value> = work::list(&gh, &w)?
+                .into_iter()
+                .map(|k| json!({ "id": k.id, "name": k.name, "servers": k.servers, "savedAt": k.saved_at, "here": here.contains(&k.id) }))
+                .collect();
+            Ok(json!(list))
+        }
+        "work.bring" => Ok(to(&work::load(&gh, store, &named()?, &q.dist_id, q.force, &step)?)),
+        _ => Err(invalid(format!("unknown method {method}"))),
+    }
 }
 
 /// "모드팩 넣기": a Modrinth modpack for a new server or an existing one (crate::modpack)
@@ -492,8 +715,15 @@ pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Val
     match method {
         // publish returns its problems as data, not as an error
         "publish.run" => {
-            let q: ByDist = params(p).map_err(|e| error_json(&e))?;
-            publish_run(ctx, &q.dist_id).map_err(|e| error_json(&e))
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                dist_id: String,
+                #[serde(default)]
+                force: bool,
+            }
+            let q: Q = params(p).map_err(|e| error_json(&e))?;
+            publish_run(ctx, &q.dist_id, q.force).map_err(|e| error_json(&e))
         }
         _ => dispatch(ctx, method, p).map_err(|e| error_json(&e)),
     }
@@ -643,7 +873,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             }
             let q: Q = params(p)?;
             let gh = ctx.github_client()?;
-            let info = gh.create_repo(q.name.trim())?;
+            let info = gh.create_repo(q.name.trim(), false)?;
             let (owner, name) = info
                 .full_name
                 .split_once('/')
@@ -988,6 +1218,35 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: Q = params(p)?;
             cleanup(ctx, &q.dist_id, q.apply)
         }
+        "publish.purgePrivate" => {
+            let q: ByDist = params(p)?;
+            purge_private(ctx, &q.dist_id)
+        }
+        m if m.starts_with("work.") => work_call(ctx, m, p),
+        "items.setPrivate" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                item_id: String,
+                private: bool,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            if q.private && store.dist_of(&project.id).is_none_or(|d| d.work.is_none()) {
+                return Err(invalid("비공개 파일을 두려면 프로젝트 설정에서 작업 저장소를 먼저 정하세요."));
+            }
+            let item = project.items.iter_mut().find(|i| i.id == q.item_id).ok_or_else(|| Error::NotFound(q.item_id.clone()))?;
+            if q.private && !matches!(item.source, ItemSource::Local { .. }) {
+                return Err(invalid("직접 넣은 파일만 비공개로 둘 수 있어요."));
+            }
+            if q.private && item.placements.iter().any(|p| p.target == CLIENT) {
+                return Err(invalid("플레이어에게 가는 파일은 비공개로 둘 수 없어요. 런처는 로그인 없이 받아야 해요."));
+            }
+            item.private = q.private;
+            store.save(&project)?;
+            Ok(to(&project))
+        }
         "modrinth.browse" => {
             let q: modrinth::Browse = params(p)?;
             Ok(ctx.modrinth.browse(&q)?)
@@ -1231,7 +1490,8 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                     file: None,
                 }],
                 notes: Vec::new(),
-            });
+                private: false,
+                            });
             store.save(&project)?;
             Ok(to(&project))
         }
@@ -1605,6 +1865,7 @@ fn add_modrinth(ctx: &Ctx, project: &mut Project, root: &str, root_version: Opti
             },
             placements: plan.placements,
             notes: plan.notes,
+            private: false,
         });
     }
     // optional dependencies worth offering: not in the project yet
@@ -1881,6 +2142,7 @@ mod tests {
             source: ItemSource::Local { path: "jars/x.jar".into(), version: None, mod_id: None },
             placements: places,
             notes: Vec::new(),
+            private: false,
         };
         project.items = vec![local("local:jars/x.jar", vec![place("lobby")]), local("local:jars/p.jar", vec![place("proxy")])];
         ctx.store.save(&project).unwrap();
@@ -2275,5 +2537,209 @@ mod tests {
             .is_err()
         );
         assert_eq!(call(&ctx2, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+    }
+
+    fn jar(name: &str, version: &str, padding: usize) -> String {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file("plugin.yml", stored).unwrap();
+        z.write_all(format!("name: {name}\nversion: {version}\nmain: a.B\n").as_bytes()).unwrap();
+        z.start_file("pad.bin", stored).unwrap();
+        z.write_all(&vec![7u8; padding]).unwrap();
+        base64::engine::general_purpose::STANDARD.encode(z.finish().unwrap().into_inner())
+    }
+
+    /// Two PCs on one work repository: saving, going on elsewhere, and not losing either side
+    #[test]
+    fn work_goes_on_at_another_pc() {
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake { created: true, ..Default::default() }));
+        let base = crate::hosting::tests::serve(fake.clone(), "tok-1");
+        let tmp = tempfile::tempdir().unwrap();
+        let a = github_ctx(tmp.path().join("a"), &base);
+        let b = github_ctx(tmp.path().join("b"), &base);
+        for c in [&a, &b] {
+            call(c, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        }
+        call(&a, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&a, "projects.create", single("lobby")).unwrap();
+        // a jar larger than what goes into a commit, a small file with a Korean name, a large listing
+        call(&a, "items.addJar", json!({ "projectId": "lobby", "fileName": "Paid-1.0.jar", "base64": jar("Paid", "1.0", 700_000) })).unwrap();
+        let dir = a.store.project_dir("lobby").unwrap();
+        std::fs::create_dir_all(dir.join("files/설정")).unwrap();
+        std::fs::write(dir.join("files/설정/안내 말.txt"), "안녕").unwrap();
+        std::fs::create_dir_all(dir.join("translations/x")).unwrap();
+        std::fs::write(dir.join("translations/x/client.json"), vec![b' '; 1_200_000]).unwrap();
+
+        assert_eq!(call(&a, "work.status", json!({ "distId": "dot" })).unwrap(), Value::Null);
+        // the public repository is refused
+        assert!(call(&a, "work.set", json!({ "distId": "dot", "owner": "o", "repo": "r" })).is_err());
+        assert_eq!(call(&a, "work.create", json!({ "repo": "w" })).unwrap()["name"], "w");
+        call(&a, "work.set", json!({ "distId": "dot", "owner": "o", "repo": "w" })).unwrap();
+        let stand = |c: &Ctx| call(c, "work.status", json!({ "distId": "dot", "ask": true })).unwrap()["standing"].as_str().unwrap().to_owned();
+        assert_eq!(stand(&a), "unsaved");
+        assert_eq!(call(&a, "work.save", json!({ "distId": "dot" })).unwrap()["standing"], "same");
+        assert_eq!(stand(&a), "same");
+        {
+            let f = fake.lock().unwrap();
+            let w = f.work.as_ref().unwrap();
+            assert_eq!(w.assets.len(), 1);
+            assert!(w.files.contains_key("work/dot/project/servers/lobby/files/설정/안내 말.txt"));
+            assert!(!w.files.keys().any(|k| k.ends_with(".jar")));
+            assert!(f.files.is_empty() && f.assets.is_empty(), "nothing went to the public one");
+        }
+        // saving again changes nothing
+        let commits = fake.lock().unwrap().work.as_ref().unwrap().commits;
+        call(&a, "work.save", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(fake.lock().unwrap().work.as_ref().unwrap().commits, commits);
+
+        // the other PC takes it over, own files included
+        let found = call(&b, "work.list", json!({ "owner": "o", "repo": "w" })).unwrap();
+        assert_eq!((&found[0]["id"], &found[0]["servers"], &found[0]["here"]), (&json!("dot"), &json!(["lobby"]), &json!(false)));
+        call(&b, "work.bring", json!({ "owner": "o", "repo": "w", "distId": "dot" })).unwrap();
+        let there = b.store.project_dir("lobby").unwrap();
+        for f in ["files/jars/Paid-1.0.jar", "files/설정/안내 말.txt", "translations/x/client.json"] {
+            assert_eq!(std::fs::read(dir.join(f)).unwrap(), std::fs::read(there.join(f)).unwrap(), "{f}");
+        }
+        assert_eq!(stand(&b), "same");
+
+        // B goes on; A is behind, cannot save over it, and takes it
+        std::fs::write(there.join("files/설정/안내 말.txt"), "B에서 고침").unwrap();
+        std::fs::remove_dir_all(there.join("translations")).unwrap();
+        assert_eq!(call(&b, "work.status", json!({ "distId": "dot" })).unwrap()["standing"], "ahead");
+        call(&b, "work.save", json!({ "distId": "dot" })).unwrap();
+        assert!(!fake.lock().unwrap().work.as_ref().unwrap().files.keys().any(|k| k.contains("translations")));
+        assert_eq!(stand(&a), "behind");
+        assert!(call(&a, "work.save", json!({ "distId": "dot" })).is_err());
+        call(&a, "work.load", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("files/설정/안내 말.txt")).unwrap(), "B에서 고침");
+        assert!(!dir.join("translations/x/client.json").exists());
+
+        // both changed: neither is thrown away without asking, and what was here is kept in the trash
+        std::fs::write(dir.join("files/a.txt"), "A").unwrap();
+        std::fs::write(there.join("files/b.txt"), "B").unwrap();
+        call(&b, "work.save", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(stand(&a), "diverged");
+        assert!(call(&a, "work.load", json!({ "distId": "dot" })).is_err());
+        assert!(dir.join("files/a.txt").exists());
+        call(&a, "work.load", json!({ "distId": "dot", "force": true })).unwrap();
+        assert!(dir.join("files/b.txt").exists() && !dir.join("files/a.txt").exists());
+        let trash: Vec<_> = std::fs::read_dir(a.store.root().join("trash/servers")).unwrap().flatten().collect();
+        assert!(trash.iter().any(|t| t.path().join("files/a.txt").is_file()));
+        assert!(!a.store.root().join("incoming").exists());
+
+        // a damaged save changes nothing here
+        {
+            let mut f = fake.lock().unwrap();
+            let w = f.work.as_mut().unwrap();
+            let at = "work/dot/project/servers/lobby/files/b.txt".to_owned();
+            w.files.insert(at, b"X".to_vec());
+        }
+        let c = github_ctx(tmp.path().join("c"), &base);
+        call(&c, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        assert!(call(&c, "work.bring", json!({ "owner": "o", "repo": "w", "distId": "dot" })).is_err());
+        assert!(c.store.dists().is_empty());
+    }
+
+    /// A paid plugin never reaches the public repository, and a stale PC cannot publish by accident
+    #[test]
+    fn private_files_and_stale_pcs() {
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake { created: true, ..Default::default() }));
+        let base = crate::hosting::tests::serve(fake.clone(), "tok-1");
+        let tmp = tempfile::tempdir().unwrap();
+        let a = github_ctx(tmp.path().join("a"), &base);
+        call(&a, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        call(&a, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&a, "projects.create", single("lobby")).unwrap();
+        call(&a, "items.addJar", json!({ "projectId": "lobby", "fileName": "Paid-1.0.jar", "base64": jar("Paid", "1.0", 10) })).unwrap();
+        call(&a, "items.addJar", json!({ "projectId": "lobby", "fileName": "Free-1.0.jar", "base64": jar("Free", "1.0", 20) })).unwrap();
+        let mut d = call(&a, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&a, "dists.save", json!({ "dist": d })).unwrap();
+        // published publicly once, as it was before
+        assert_eq!(call(&a, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+        assert_eq!(fake.lock().unwrap().assets.len(), 2);
+        let paid = "local:jars/Paid-1.0.jar";
+        let hide = json!({ "projectId": "lobby", "itemId": paid, "private": true });
+        assert!(call(&a, "items.setPrivate", hide.clone()).is_err(), "needs a work repository");
+        call(&a, "work.create", json!({ "repo": "w" })).unwrap();
+        call(&a, "work.set", json!({ "distId": "dot", "owner": "o", "repo": "w" })).unwrap();
+        call(&a, "items.setPrivate", hide).unwrap();
+        // a new version of a private jar stays private
+        let same = json!({ "projectId": "lobby", "fileName": "Paid-1.0.jar", "base64": jar("Paid", "1.0", 10) });
+        call(&a, "items.addJar", same).unwrap();
+        assert!(a.store.load("lobby").unwrap().items.iter().find(|i| i.id == paid).unwrap().private);
+        assert!(call(&a, "work.unset", json!({ "distId": "dot" })).is_err());
+
+        let r = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["work"]["standing"], "same", "{r}");
+        let sha = crate::work::sha(&std::fs::read(a.store.project_dir("lobby").unwrap().join("files/jars/Paid-1.0.jar")).unwrap());
+        {
+            let f = fake.lock().unwrap();
+            let name = r["published"]["servers"][0]["serverManifests"][0][1].as_str().unwrap();
+            let m: Value = serde_json::from_slice(&f.files[name]).unwrap();
+            let of = |n: &str| m["files"].as_array().unwrap().iter().find(|x| x["meta"]["name"] == n).unwrap()["sources"][0]["url"].as_str().unwrap().to_owned();
+            assert!(of("Paid").starts_with("https://api.github.com/repos/o/w/releases/assets/") && !of("Paid").ends_with("/0"), "{}", of("Paid"));
+            assert!(of("Free").starts_with("https://github.com/o/r/releases/download/"));
+            assert!(f.work.as_ref().unwrap().assets.contains_key(&sha));
+            assert!(!f.files.keys().any(|k| k.starts_with(".publisher/projects/")), "the public copy of the project is gone");
+        }
+
+        // another PC goes on and publishes; the first one is stopped before it brings back old servers
+        let b = github_ctx(tmp.path().join("b"), &base);
+        call(&b, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        call(&b, "work.bring", json!({ "owner": "o", "repo": "w", "distId": "dot" })).unwrap();
+        call(&b, "items.remove", json!({ "projectId": "lobby", "itemId": "local:jars/Free-1.0.jar" })).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(call(&b, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+        let commits = fake.lock().unwrap().commits;
+        let r = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!((&r["ok"], &r["stale"]["kind"]), (&json!(false), &json!("work")), "{r}");
+        assert_eq!(fake.lock().unwrap().commits, commits);
+        // the same without a work repository: the public one tells
+        let mut d = a.store.load_dist("dot").unwrap();
+        d.work = None;
+        a.store.save_dist(&d).unwrap();
+        let r = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!((&r["ok"], &r["stale"]["kind"]), (&json!(false), &json!("published")), "{r}");
+    }
+
+    /// Public copies of a file marked private: only deleted once nothing published uses them
+    #[test]
+    fn purges_public_copies_after_publishing() {
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake { created: true, ..Default::default() }));
+        let base = crate::hosting::tests::serve(fake.clone(), "tok-1");
+        let tmp = tempfile::tempdir().unwrap();
+        let a = github_ctx(tmp.path().join("a"), &base);
+        call(&a, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        call(&a, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&a, "projects.create", single("lobby")).unwrap();
+        for n in ["Paid", "Free"] {
+            call(&a, "items.addJar", json!({ "projectId": "lobby", "fileName": format!("{n}.jar"), "base64": jar(n, "1", n.len()) })).unwrap();
+        }
+        let mut d = call(&a, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&a, "dists.save", json!({ "dist": d })).unwrap();
+        call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        call(&a, "work.create", json!({ "repo": "w" })).unwrap();
+        call(&a, "work.set", json!({ "distId": "dot", "owner": "o", "repo": "w" })).unwrap();
+        call(&a, "items.setPrivate", json!({ "projectId": "lobby", "itemId": "local:jars/Paid.jar", "private": true })).unwrap();
+        assert!(call(&a, "publish.purgePrivate", json!({ "distId": "dot" })).is_err(), "still in use");
+        assert_eq!(fake.lock().unwrap().assets.len(), 2);
+        let r = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(r["exposed"], 1, "{r}");
+        assert_eq!(call(&a, "publish.purgePrivate", json!({ "distId": "dot" })).unwrap()["deleted"], 1);
+        assert_eq!(fake.lock().unwrap().assets.len(), 1);
+        assert_eq!(call(&a, "publish.run", json!({ "distId": "dot" })).unwrap()["exposed"], 0);
+        assert_eq!(fake.lock().unwrap().assets.len(), 1, "the private one does not come back");
+        // unused files are really deleted on GitHub
+        fake.lock().unwrap().assets.insert("ab".repeat(32), b"old".to_vec());
+        assert_eq!(call(&a, "publish.cleanup", json!({ "distId": "dot", "apply": true })).unwrap()["count"], 1);
+        assert_eq!(fake.lock().unwrap().assets.len(), 1);
     }
 }

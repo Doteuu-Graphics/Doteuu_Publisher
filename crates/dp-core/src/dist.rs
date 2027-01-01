@@ -11,7 +11,8 @@ use crate::hosting::Storage;
 use crate::project::check_id;
 
 pub const DIST_FORMAT: &str = "dot.publisher-distribution";
-pub const DIST_SCHEMA: u32 = 1;
+/// 2: has a work repository (crate::work). An older Publisher would publish its private files.
+pub const DIST_SCHEMA: u32 = 2;
 pub const DIST_FILE: &str = "dot-distribution.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -30,6 +31,12 @@ pub struct Dist {
     /// Where the publish folder is uploaded (none = local folder only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<Storage>,
+    /// Private repository that keeps the whole project between PCs (crate::work)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkRepo>,
+    /// Release file ids of private files while publishing (`work::PrivateFiles`); never saved
+    #[serde(skip)]
+    pub private_ids: std::collections::HashMap<String, u64>,
     /// Publish folder; relative to the project folder or absolute
     #[serde(default = "default_publish_dir")]
     pub publish_dir: String,
@@ -39,16 +46,30 @@ fn default_publish_dir() -> String {
     "publish".into()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkRepo {
+    pub owner: String,
+    pub repo: String,
+    #[serde(default = "main_branch")]
+    pub branch: String,
+}
+
+fn main_branch() -> String {
+    "main".into()
+}
+
 impl Dist {
     pub fn new(id: &str, name: &str) -> Result<Self> {
         let d = Self {
             format: DIST_FORMAT.into(),
-            schema_version: DIST_SCHEMA,
+            schema_version: 1,
             id: id.trim().into(),
             name: name.trim().into(),
             description: String::new(),
             servers: vec![],
             storage: None,
+            work: None,
+            private_ids: Default::default(),
             publish_dir: default_publish_dir(),
         };
         d.validate()?;
@@ -74,6 +95,11 @@ impl Dist {
         }
         if let Some(s) = &self.storage {
             s.validate()?;
+        }
+        if let Some(w) = &self.work {
+            crate::github::check_name(&w.owner, "owner")?;
+            crate::github::check_name(&w.repo, "repository")?;
+            crate::github::check_name(&w.branch, "branch")?;
         }
         if self.publish_dir.trim().is_empty() {
             return Err(invalid("배포 폴더를 적어 주세요"));

@@ -241,6 +241,7 @@ mod tests {
             source: ItemSource::Modrinth { project_id: project_id.into(), slug: name.into(), project_type: "mod".into(), license: None },
             placements: vec![Placement { target: target.into(), path: path.into(), sync: SyncPolicy::Enforce, group: None, file: Some(file) }],
             notes: Vec::new(),
+            private: false,
         }
     }
 

@@ -32,5 +32,6 @@ pub mod project;
 pub mod secrets;
 pub mod store;
 pub mod time;
+pub mod work;
 
 pub use error::{Error, Result};

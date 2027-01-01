@@ -46,6 +46,9 @@ pub struct Project {
     /// Where the publish folder is uploaded after publishing (none = local folder only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<crate::hosting::Storage>,
+    /// Filled in from the project (distribution) while building, like `storage`; never saved
+    #[serde(skip)]
+    pub private_files: crate::work::PrivateFiles,
     /// Where "publish" writes the publish folder; relative to the project folder or absolute
     #[serde(default = "default_publish_dir")]
     pub publish_dir: String,
@@ -233,6 +236,10 @@ pub struct Item {
     /// Classification notes for the admin ("environment unknown: check")
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// An own file that must not become public (a paid plugin): it goes to the work repository and
+    /// only the Server Engine fetches it, with a token. Server side only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -423,6 +430,7 @@ impl Project {
             },
             publish_dir: default_publish_dir(),
             storage: None,
+            private_files: Default::default(),
             allow_ip_address: false,
             no_server_list: false,
             game_options: Vec::new(),

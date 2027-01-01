@@ -18,7 +18,7 @@ use crate::error::{Error, Result, invalid};
 pub const API: &str = "https://api.github.com";
 pub const UPLOADS: &str = "https://uploads.github.com";
 pub const WEB: &str = "https://github.com";
-const MAX_JSON: u64 = 32 * 1024 * 1024;
+const MAX_JSON: u64 = 64 * 1024 * 1024;
 /// GitHub: release assets must be smaller than 2 GiB
 pub const MAX_ASSET: u64 = 2 * 1024 * 1024 * 1024 - 1;
 
@@ -69,10 +69,14 @@ pub struct RepoSummary {
     pub has_pages: bool,
     /// Made by Dot Publisher (description marker)
     pub dot: bool,
+    /// A private work repository made by Dot Publisher
+    pub work: bool,
 }
 
 /// Description Dot Publisher gives the repositories it creates (how it recognises them later)
 pub const REPO_MARKER: &str = "Dot Publisher distribution";
+/// The same for private work repositories (crate::work)
+pub const WORK_MARKER: &str = "Dot Publisher work";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +84,13 @@ pub struct Release {
     pub id: u64,
     pub tag: String,
     pub asset_count: usize,
+}
+
+/// A file in a commit
+#[derive(Debug, Clone)]
+pub struct TreeFile {
+    pub path: String,
+    pub sha: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +142,17 @@ fn check_ref_name(s: &str) -> Result<()> {
     }
 }
 
+/// API address of a release asset. Unlike the download address of the web site it also works for a
+/// private repository, with a token (Core HOSTING "비공개 파일").
+pub fn asset_api(api: &str, owner: &str, repo: &str, id: u64) -> String {
+    format!("{api}/repos/{owner}/{repo}/releases/assets/{id}")
+}
+
+fn decode(v: &Value) -> Result<Vec<u8>> {
+    let text: String = v["content"].as_str().unwrap_or_default().chars().filter(|c| !c.is_whitespace()).collect();
+    B64.decode(text).map_err(|e| Error::Network(format!("GitHub: {e}")))
+}
+
 impl GitHub {
     pub fn new(endpoints: Endpoints, token: Option<String>) -> Self {
         let agent = ureq::Agent::config_builder()
@@ -170,6 +192,7 @@ impl GitHub {
             ("POST", Some((ct, b))) => common!(self.agent.post(url)).content_type(ct).send(&b[..]),
             ("PUT", Some((ct, b))) => common!(self.agent.put(url)).content_type(ct).send(&b[..]),
             ("PATCH", Some((ct, b))) => common!(self.agent.patch(url)).content_type(ct).send(&b[..]),
+            ("DELETE", _) => common!(self.agent.delete(url)).call(),
             _ => return Err(invalid(format!("unsupported request {method}"))),
         };
         let mut response = result.map_err(|e| Error::Network(format!("GitHub: {e}")))?;
@@ -263,7 +286,8 @@ impl GitHub {
                     owner: r["owner"]["login"].as_str().unwrap_or_default().to_owned(),
                     name: r["name"].as_str().unwrap_or_default().to_owned(),
                     full_name: r["full_name"].as_str().unwrap_or_default().to_owned(),
-                    dot: description.contains(REPO_MARKER),
+                    dot: description.contains(REPO_MARKER) || description.contains(WORK_MARKER),
+                    work: description.contains(WORK_MARKER),
                     description,
                     private: r["private"].as_bool().unwrap_or(false),
                     can_push,
@@ -280,13 +304,19 @@ impl GitHub {
         Ok(out)
     }
 
-    /// A new public repository for publishing (with a first commit, so Pages can start)
-    pub fn create_repo(&self, name: &str) -> Result<RepoInfo> {
+    /// A new repository with a first commit: public for publishing (so Pages can start), private
+    /// for keeping the work (crate::work)
+    pub fn create_repo(&self, name: &str, private: bool) -> Result<RepoInfo> {
         check_name(name, "repository")?;
+        let description = if private {
+            format!("{WORK_MARKER} — projects and files kept between PCs (private)")
+        } else {
+            format!("{REPO_MARKER} — server list and files for Dot Launcher and Dot Server Engine")
+        };
         let body = json!({
             "name": name,
-            "description": format!("{REPO_MARKER} — server list and files for Dot Launcher and Dot Server Engine"),
-            "private": false,
+            "description": description,
+            "private": private,
             "auto_init": true,
             "has_issues": false,
             "has_wiki": false,
@@ -310,7 +340,7 @@ impl GitHub {
         Ok(RepoInfo {
             full_name: v["full_name"].as_str().unwrap_or_default().to_owned(),
             default_branch: v["default_branch"].as_str().unwrap_or("main").to_owned(),
-            private: false,
+            private,
             can_push: true,
             html_url: v["html_url"].as_str().unwrap_or_default().to_owned(),
         })
@@ -338,7 +368,8 @@ impl GitHub {
         }
     }
 
-    fn head(&self, owner: &str, repo: &str, branch: &str) -> Result<Option<String>> {
+    /// The branch's newest commit (`None`: nothing committed yet)
+    pub fn head(&self, owner: &str, repo: &str, branch: &str) -> Result<Option<String>> {
         check_ref_name(branch)?;
         let (s, v) = self.json(
             "GET",
@@ -362,25 +393,49 @@ impl GitHub {
             None,
         )?;
         match s {
-            200 => {
-                let text: String = v["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                B64.decode(text)
-                    .map(Some)
-                    .map_err(|e| Error::Network(format!("GitHub: {e}")))
+            // over 1 MB GitHub leaves `content` empty and says so; the blob has it
+            200 if v["encoding"] == "none" => {
+                let sha = v["sha"].as_str().ok_or_else(|| Error::Network("GitHub: file without sha".into()))?;
+                self.blob(owner, repo, sha).map(Some)
             }
+            200 => decode(&v).map(Some),
             404 => Ok(None),
             _ => Err(self.fail("파일 읽기", s, &v)),
         }
     }
 
+    /// Content of a blob (up to 100 MB on GitHub)
+    pub fn blob(&self, owner: &str, repo: &str, sha: &str) -> Result<Vec<u8>> {
+        check_name(sha, "blob")?;
+        let (s, v) = self.json("GET", &self.api(&format!("/repos/{owner}/{repo}/git/blobs/{sha}")), None)?;
+        if s != 200 {
+            return Err(self.fail("파일 읽기", s, &v));
+        }
+        decode(&v)
+    }
+
+    /// Every file of a commit
+    pub fn tree(&self, owner: &str, repo: &str, commit: &str) -> Result<Vec<TreeFile>> {
+        check_ref_name(commit)?;
+        let (s, v) = self.json("GET", &self.api(&format!("/repos/{owner}/{repo}/git/trees/{commit}?recursive=1")), None)?;
+        if s != 200 {
+            return Err(self.fail("파일 목록 읽기", s, &v));
+        }
+        if v["truncated"] == true {
+            return Err(invalid(format!("{owner}/{repo}: 저장소에 파일이 너무 많아 목록을 다 읽지 못했어요")));
+        }
+        Ok(v["tree"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["type"] == "blob")
+            .filter_map(|e| Some(TreeFile { path: e["path"].as_str()?.to_owned(), sha: e["sha"].as_str()?.to_owned() }))
+            .collect())
+    }
+
     /// An empty repository has no branch yet: the Contents API can make the first commit
     fn first_commit(&self, owner: &str, repo: &str, branch: &str) -> Result<()> {
-        let readme = "# Dot Publisher 배포 저장소\n\n이 저장소의 `distribution.json`을 도트 런처와 도트 서버 엔진이 읽어요. 도트 퍼블리셔가 관리해요.\n";
+        let readme = "# Dot Publisher 저장소\n\n도트 퍼블리셔가 관리해요. 공개 저장소의 `distribution.json`은 도트 런처와 도트 서버 엔진이 읽어요.\n";
         let body = json!({ "message": "chore: start the publish repository", "content": B64.encode(readme), "branch": branch });
         let (s, v) = self.json(
             "PUT",
@@ -403,7 +458,27 @@ impl GitHub {
         files: &[(String, Vec<u8>)],
         message: &str,
     ) -> Result<String> {
-        let parent = match self.head(owner, repo, branch)? {
+        self.commit_changes(owner, repo, branch, files, &[], message, None)
+    }
+
+    /// Like `commit_files`, also deleting `remove`. With `on`, only if the branch is still at that
+    /// commit (another PC may have saved in between).
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_changes(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        files: &[(String, Vec<u8>)],
+        remove: &[String],
+        message: &str,
+        on: Option<&str>,
+    ) -> Result<String> {
+        let head = self.head(owner, repo, branch)?;
+        if on.is_some() && head.as_deref() != on {
+            return Err(invalid("저장하는 사이에 다른 PC에서 저장했어요. 다시 시도하세요."));
+        }
+        let parent = match head {
             Some(sha) => sha,
             None => {
                 self.first_commit(owner, repo, branch)?;
@@ -432,6 +507,9 @@ impl GitHub {
                 return Err(self.fail("파일 올리기", s, &v));
             }
             tree.push(json!({ "path": path, "mode": "100644", "type": "blob", "sha": v["sha"] }));
+        }
+        for path in remove {
+            tree.push(json!({ "path": path, "mode": "100644", "type": "blob", "sha": null }));
         }
         let (s, v) = self.json(
             "POST",
@@ -551,6 +629,26 @@ impl GitHub {
             }
         }
         Ok(out)
+    }
+
+    /// Downloads a release asset (works for private repositories too), at most `limit` bytes
+    pub fn download_asset(&self, owner: &str, repo: &str, id: u64, limit: u64) -> Result<Vec<u8>> {
+        let net = |e: ureq::Error| Error::Network(format!("GitHub: {e}"));
+        let mut r = self
+            .agent
+            .get(asset_api(&self.endpoints.api, owner, repo, id))
+            .header("Accept", "application/octet-stream")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(t) = &self.token {
+            // ureq does not send this on to the storage host GitHub redirects to
+            r = r.header("Authorization", format!("Bearer {t}"));
+        }
+        let mut response = r.call().map_err(net)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(self.fail("파일 받기", status, &Value::Null));
+        }
+        response.body_mut().with_config().limit(limit.max(1) + 1).read_to_vec().map_err(net)
     }
 
     /// Deletes one release asset (only when the admin asks to clean up old files)

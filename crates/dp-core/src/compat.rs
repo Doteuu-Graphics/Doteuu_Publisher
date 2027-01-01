@@ -51,6 +51,9 @@ pub enum Fix {
     /// Switch this placement to the newest version that fits
     #[serde(rename_all = "camelCase")]
     Compatible { item_id: String, target: String },
+    /// Put a mod the modpack brings on the players' side and the server
+    #[serde(rename_all = "camelCase")]
+    PackBoth { project_id: String },
     /// Take the item out of the project
     #[serde(rename_all = "camelCase")]
     Remove { item_id: String },
@@ -129,6 +132,41 @@ pub fn check(project: &Project) -> Vec<Issue> {
             project.target(t).map(|x| x.name.clone()).unwrap_or_else(|| t.to_owned())
         }
     };
+    // Mods of the pack against each other. A pack leaves a mod off the server when its page says
+    // "client only"; one the server's mods still require stops the server from starting.
+    if let Some(pack) = &project.modpack {
+        for p in &pack.provides {
+            let Some(needs) = pack.needs.as_ref().and_then(|n| n.get(&p.project_id)) else { continue };
+            // replaced by the admin's own item, which is checked below
+            if present.get(p.project_id.as_str()).is_some_and(|(item, ..)| !item.is_empty()) {
+                continue;
+            }
+            let on = p.side.client().then_some(CLIENT).into_iter().chain(pack_servers.iter().map(String::as_str).filter(|_| p.side.server()));
+            for target in on {
+                for need in needs {
+                    let issue = |level, message: String, fix: Option<Fix>| Issue {
+                        level,
+                        item_id: format!("pack:{}", p.project_id),
+                        item_name: p.name.clone(),
+                        target: Some(target.to_owned()),
+                        message,
+                        other: Some(need.clone()),
+                        fix,
+                    };
+                    match present.get(need.as_str()) {
+                        Some((_, _, targets)) if targets.contains(target) => {}
+                        Some((item, name, _)) => out.push(issue(
+                            if target == CLIENT { Level::Warn } else { Level::Error },
+                            format!("필요한 {name}이(가) {}에는 없어요", target_name(target)),
+                            item.is_empty().then(|| Fix::PackBoth { project_id: need.clone() }),
+                        )),
+                        // the pack may carry it under another name
+                        None => out.push(issue(Level::Warn, "필요한 모드·플러그인이 빠졌어요".to_owned(), None)),
+                    }
+                }
+            }
+        }
+    }
     let mut seen_paths: HashMap<(String, String), &str> = HashMap::new();
     for item in &project.items {
         let pack = matches!(&item.source, ItemSource::Modrinth { project_type, .. } if project_type == "resourcepack" || project_type == "shader");
@@ -197,11 +235,12 @@ pub fn check(project: &Project) -> Vec<Issue> {
                             Some(dep_id.to_owned()),
                             Some(Fix::AddDependency { project_id: dep_id.to_owned(), version_id: dep.version_id.clone() }),
                         )),
-                        Some((_, name, targets)) if !targets.contains(pl.target.as_str()) => out.push(issue(
+                        Some((item, name, targets)) if !targets.contains(pl.target.as_str()) => out.push(issue(
                             Level::Warn,
                             format!("필요한 {name}이(가) {}에는 없어요", target_name(&pl.target)),
                             Some(dep_id.to_owned()),
-                            None,
+                            (item.is_empty() && (pl.target == CLIENT || pack_servers.contains(&pl.target)))
+                                .then(|| Fix::PackBoth { project_id: dep_id.to_owned() }),
                         )),
                         Some(_) => {}
                     },
@@ -291,6 +330,26 @@ mod tests {
         let i = issues.iter().find(|i| i.item_name == "Iris").unwrap();
         assert_eq!(i.level, Level::Warn);
         assert!(i.message.contains("Sodium"));
+    }
+
+    #[test]
+    fn a_pack_mod_the_server_needs_but_lacks_is_an_error() {
+        use crate::modpack::{Provided, Side, tests::pack};
+        let mut p = network();
+        p.loader = Some(crate::project::Loader { kind: crate::project::LoaderKind::Fabric, version: "0.19.5".into() });
+        let server = p.targets[1].id.clone();
+        p.targets[1].software.name = crate::project::SoftwareName::Fabric;
+        let mut pack = pack();
+        let mod_ = |id: &str, name: &str, side| Provided { project_id: id.into(), name: name.into(), side };
+        pack.provides = vec![mod_("furni", "Furniture", Side::Both), mod_("lib", "Library", Side::Client), mod_("hud", "HUD", Side::Client)];
+        pack.needs = Some([("furni".to_owned(), vec!["lib".to_owned()]), ("hud".to_owned(), vec!["lib".to_owned()])].into());
+        p.modpack = Some(pack);
+        let issues = check(&p);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!((issues[0].level, issues[0].target.as_deref()), (Level::Error, Some(server.as_str())));
+        assert_eq!(issues[0].fix, Some(Fix::PackBoth { project_id: "lib".into() }));
+        p.modpack.as_mut().unwrap().provides[1].side = Side::Both;
+        assert!(check(&p).is_empty());
     }
 
     #[test]

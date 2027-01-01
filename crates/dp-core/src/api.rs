@@ -761,13 +761,7 @@ fn modpack_call(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: Q = params(p)?;
             let mut project = store.load(&q.project_id)?;
             let listing = modpack::listing(&project, &store.project_dir(&project.id)?).ok_or_else(missing)?;
-            let file = listing.files.iter().find(|f| f.key() == q.key).ok_or_else(|| Error::NotFound(q.key.clone()))?;
-            let pack = project.modpack.as_mut().ok_or_else(missing)?;
-            match q.side.filter(|s| *s != file.side) {
-                Some(s) => pack.choices.insert(q.key, s),
-                None => pack.choices.remove(&q.key),
-            };
-            pack.refresh(&listing);
+            project.modpack.as_mut().ok_or_else(missing)?.choose(&listing, &q.key, q.side)?;
             store.save(&project)?;
             Ok(with_summary(&project, &listing))
         }
@@ -1248,7 +1242,8 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let changes = export::preview_dist(store, &dist)?;
             let mut compat = Vec::new();
             for id in &dist.servers {
-                let Ok(project) = store.load(id) else { continue };
+                let Ok(mut project) = store.load(id) else { continue };
+                ask_for_check(ctx, &mut project)?;
                 let issues = crate::compat::check(&project);
                 let errors = issues.iter().filter(|i| i.level == crate::compat::Level::Error).count();
                 if errors > 0 {
@@ -1425,20 +1420,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
         "compat.check" => {
             let q: ById = params(p)?;
             let mut project = store.load(&q.project_id)?;
-            // projects saved before the check: fetch what their files support, once
-            let missing = crate::compat::needs_metadata(&project);
-            let mut offline = false;
-            if !missing.is_empty() {
-                match missing.chunks(100).map(|ids| ctx.modrinth.versions_by_id(ids)).collect::<Result<Vec<_>>>() {
-                    Ok(lists) => {
-                        let all: Vec<_> = lists.into_iter().flatten().collect();
-                        if crate::compat::fill_metadata(&mut project, &all) {
-                            store.save(&project)?;
-                        }
-                    }
-                    Err(_) => offline = true,
-                }
-            }
+            let offline = !ask_for_check(ctx, &mut project)?;
             let issues = crate::compat::check(&project);
             Ok(json!({ "project": project, "issues": issues, "offline": offline }))
         }
@@ -1474,6 +1456,13 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                                 added.extend(out.added);
                             }
                             Err(e) => problems.push(json!({ "name": item_id, "reason": e.to_string() })),
+                        }
+                    }
+                    crate::compat::Fix::PackBoth { project_id } => {
+                        let listing = crate::modpack::listing(&project, &store.project_dir(&project.id)?);
+                        match (&mut project.modpack, listing) {
+                            (Some(pack), Some(listing)) => pack.choose(&listing, &project_id, Some(crate::modpack::Side::Both))?,
+                            _ => problems.push(json!({ "name": project_id, "reason": "모드팩 목록이 이 PC에 없어요. 같은 버전을 다시 넣어 주세요." })),
                         }
                     }
                     crate::compat::Fix::Remove { item_id } => project.items.retain(|i| i.id != item_id),
@@ -2005,6 +1994,42 @@ fn set_version(ctx: &Ctx, project: &mut Project, item_id: &str, target: &str, v:
 }
 
 /// The newest version of an item that fits a destination (game version and loader)
+/// What the check needs to know from Modrinth, asked once and kept in the project: what files
+/// support (projects saved before the check) and what the modpack's mods need. `false`: no
+/// connection, the check works with what is there.
+fn ask_for_check(ctx: &Ctx, project: &mut Project) -> Result<bool> {
+    let versions = |ids: &[String]| -> Result<Vec<modrinth::Version>> {
+        let lists = ids.chunks(100).map(|ids| ctx.modrinth.versions_by_id(ids)).collect::<Result<Vec<_>>>()?;
+        Ok(lists.into_iter().flatten().collect())
+    };
+    let (mut changed, mut online) = (false, true);
+    let missing = crate::compat::needs_metadata(project);
+    if !missing.is_empty() {
+        match versions(&missing) {
+            Ok(all) => changed |= crate::compat::fill_metadata(project, &all),
+            Err(_) => online = false,
+        }
+    }
+    if project.modpack.as_ref().is_some_and(|m| m.needs.is_none())
+        && let Some(listing) = crate::modpack::listing(project, &ctx.store.project_dir(&project.id)?)
+    {
+        let mut ids: Vec<String> = listing.files.iter().filter_map(|f| f.version_id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        match versions(&ids) {
+            Ok(all) => {
+                project.modpack.as_mut().expect("checked above").learn_needs(&all);
+                changed = true;
+            }
+            Err(_) => online = false,
+        }
+    }
+    if changed {
+        ctx.store.save(project)?;
+    }
+    Ok(online)
+}
+
 fn compatible_version(ctx: &Ctx, project: &Project, item_id: &str, target: &str) -> Result<modrinth::Version> {
     let item = project.items.iter().find(|i| i.id == item_id).ok_or_else(|| Error::NotFound(item_id.to_owned()))?;
     let ItemSource::Modrinth { project_id, project_type, .. } = &item.source else {

@@ -45,6 +45,7 @@
   type Fix =
     | { kind: 'addDependency'; projectId: string; versionId?: string }
     | { kind: 'compatible'; itemId: string; target: string }
+    | { kind: 'packBoth'; projectId: string }
     | { kind: 'remove'; itemId: string };
   interface Issue {
     level: 'error' | 'warn';
@@ -86,7 +87,7 @@
   async function fix(fixes: Fix[]) {
     changed(await app.run(() => call<Changed>('compat.fix', { projectId: p.id, fixes })));
   }
-  const fixLabel = (f: Fix) => (f.kind === 'addDependency' ? '넣기' : f.kind === 'compatible' ? '맞는 판으로' : '빼기');
+  const fixLabel = (f: Fix) => (f.kind === 'addDependency' ? '넣기' : f.kind === 'compatible' ? '맞는 판으로' : f.kind === 'packBoth' ? '양쪽에 넣기' : '빼기');
   const issueText = (i: Issue) =>
     i.other && i.message.includes('빠졌어요') ? `${otherNames[i.other] ?? i.other}이(가) 필요해요` : i.message;
   const errors = $derived(issues.filter((i) => i.level === 'error'));

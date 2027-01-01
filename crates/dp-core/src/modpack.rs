@@ -86,6 +86,9 @@ pub struct Modpack {
     /// Modrinth projects the pack brings (the compatibility check needs them)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provides: Vec<Provided>,
+    /// What those need, by Modrinth project. `None`: not asked yet (the check asks once)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -182,6 +185,34 @@ impl Modpack {
             })
             .filter(|p| p.side != Side::None)
             .collect();
+    }
+
+    /// Keeps what the pack's mods need from their Modrinth versions
+    pub fn learn_needs(&mut self, versions: &[modrinth::Version]) {
+        let needs = versions.iter().filter_map(|v| {
+            let mut ids: Vec<String> = v
+                .dependencies
+                .iter()
+                .filter(|d| d.dependency_type == "required")
+                .filter_map(|d| d.project_id.clone())
+                .filter(|id| *id != v.project_id)
+                .collect();
+            ids.sort();
+            ids.dedup();
+            (!ids.is_empty()).then(|| (v.project_id.clone(), ids))
+        });
+        self.needs = Some(needs.collect());
+    }
+
+    /// Puts a file of the pack somewhere else than the pack says (`None`: as the pack says)
+    pub fn choose(&mut self, listing: &Listing, key: &str, side: Option<Side>) -> Result<()> {
+        let file = listing.files.iter().find(|f| f.key() == key).ok_or_else(|| Error::NotFound(key.to_owned()))?;
+        match side.filter(|s| *s != file.side) {
+            Some(s) => self.choices.insert(key.to_owned(), s),
+            None => self.choices.remove(key),
+        };
+        self.refresh(listing);
+        Ok(())
     }
 
     pub fn has(&self, project_id: &str) -> bool {
@@ -508,6 +539,7 @@ pub fn fetch(client: &modrinth::Client, data_root: &Path, project: &str, version
         sha512: file.hashes.sha512.to_ascii_lowercase(),
         choices: BTreeMap::new(),
         provides: Vec::new(),
+        needs: None,
     };
     let cache = data_root.join("cache").join("modpacks");
     std::fs::create_dir_all(&cache).map_err(io("create folder", &cache))?;
@@ -780,6 +812,7 @@ pub mod tests {
             sha512: H.repeat(64),
             choices: BTreeMap::new(),
             provides: Vec::new(),
+            needs: None,
         }
     }
 

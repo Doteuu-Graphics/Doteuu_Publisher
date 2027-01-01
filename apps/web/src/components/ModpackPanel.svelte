@@ -33,7 +33,7 @@
     summary = r.summary;
   }
   $effect(() => {
-    void [p.id, pack.versionId, p.items.length];
+    void [p.id, pack.versionId, p.items.length, JSON.stringify(pack.choices)];
     load();
   });
   // 새 버전이 나왔는지 (정식만)

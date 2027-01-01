@@ -78,6 +78,35 @@ pub fn best<'a>(versions: &'a [Version], loaders: &[&str]) -> Option<&'a Version
         .copied()
 }
 
+/// Where an admin wants a mod, whatever Modrinth says about its sides
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// Players and every server that can run it
+    Both,
+    /// Servers only
+    Server,
+}
+
+/// `planned` changed to go where `place` says. A mod is never left without a place.
+pub fn placed(project: &Project, project_type: &str, versions: &[Version], planned: &[Placement], place: Place) -> Vec<Placement> {
+    let mut out = planned.to_vec();
+    for target in project.targets.iter().map(|t| t.id.as_str()).chain((place == Place::Both).then_some(CLIENT)) {
+        if out.iter().any(|p| p.target == target) {
+            continue;
+        }
+        if let Some(loaders) = loaders_for(project, target)
+            && let Some(v) = best(versions, &loaders)
+        {
+            out.extend(placement_for(project, project_type, target, v));
+        }
+    }
+    if place == Place::Server && out.iter().any(|p| p.target != CLIENT) {
+        out.retain(|p| p.target != CLIENT);
+    }
+    out
+}
+
 pub fn remote_file(v: &Version) -> Option<RemoteFile> {
     let f = v.main_file()?;
     Some(RemoteFile {
@@ -400,6 +429,28 @@ pub(crate) mod tests {
             .iter()
             .map(|p| (p.target.clone(), p.path.clone()))
             .collect()
+    }
+
+    #[test]
+    fn an_admin_may_say_where_a_mod_goes() {
+        let mut p = network();
+        for t in &mut p.targets {
+            if t.software.name == SoftwareName::Paper {
+                t.software.name = SoftwareName::Fabric;
+            }
+        }
+        let versions = [version("v", &["fabric"], "client_only_server_optional", "release", "2026-01-01")];
+        let planned = vec![placement_for(&p, "mod", CLIENT, &versions[0]).unwrap()];
+        let at = |place| {
+            let mut t: Vec<_> = placed(&p, "mod", &versions, &planned, place).into_iter().map(|x| x.target).collect();
+            t.sort();
+            t
+        };
+        assert_eq!(at(Place::Both), ["client", "life", "lobby"]);
+        assert_eq!(at(Place::Server), ["life", "lobby"]);
+        // nothing a server could run: it stays with the players
+        let paper = network();
+        assert_eq!(placed(&paper, "mod", &versions, &planned, Place::Server).len(), 1);
     }
 
     #[test]

@@ -1049,13 +1049,27 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 /// Add even though it conflicts with something already in the project
                 #[serde(default)]
                 confirm: bool,
+                /// Where it goes when Modrinth's own word is not enough: a mod it calls optional on
+                /// the server may do nothing for the others without it
+                #[serde(default)]
+                place: Option<classify::Place>,
             }
             fn yes() -> bool {
                 true
             }
             let q: Q = params(p)?;
             let mut project = store.load(&q.project_id)?;
+            let had: std::collections::HashSet<String> = project.items.iter().map(|i| i.id.clone()).collect();
             let out = add_modrinth(ctx, &mut project, &q.modrinth_id, q.version_id, q.with_dependencies)?;
+            if let Some(place) = q.place
+                && let Some(at) = project.items.iter().position(|i| !had.contains(&i.id))
+                && let ItemSource::Modrinth { project_id, project_type, .. } = project.items[at].source.clone()
+            {
+                // the first new item is the one asked for; its dependencies follow
+                let versions = ctx.modrinth.versions(&project_id, &project.minecraft)?;
+                let placements = classify::placed(&project, &project_type, &versions, &project.items[at].placements, place);
+                project.items[at].placements = placements;
+            }
             if !out.conflicts.is_empty() && !q.confirm {
                 // nothing saved: the screen asks first
                 return Ok(json!({ "needsConfirm": true, "conflicts": out.conflicts }));

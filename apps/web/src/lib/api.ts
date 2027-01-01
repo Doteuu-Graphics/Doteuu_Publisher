@@ -161,6 +161,8 @@ export interface Modpack {
   size: number;
   sha512: string;
   choices?: Record<string, PackSideName>;
+  /** 모드팩이 가져오는 Modrinth 프로젝트 */
+  provides?: { projectId: string; name: string; side: PackSideName }[];
 }
 export interface PackSide {
   size: number;

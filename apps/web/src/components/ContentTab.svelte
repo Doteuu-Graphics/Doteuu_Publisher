@@ -4,10 +4,12 @@
   import ModpackPanel from './ModpackPanel.svelte';
   import ModpackPicker from './ModpackPicker.svelte';
   import ModrinthBrowser from './ModrinthBrowser.svelte';
+  import RecommendedMods from './RecommendedMods.svelte';
 
   const p = $derived(app.current!);
 
   let browsing = $state(false);
+  let recommending = $state(false);
   // ---- 모드팩 ----
   let packing = $state(false);
   // 모드팩은 같은 로더의 모드 서버에만 넣는다
@@ -285,6 +287,15 @@
     browsing = false;
     check();
   }} />
+{:else if recommending}
+  <RecommendedMods
+    ondone={(list) => {
+      recommending = false;
+      messages = list;
+      check();
+    }}
+    onclose={() => (recommending = false)}
+  />
 {:else if packing}
   <ModpackPicker
     fixed={p.modpack ? { id: p.modpack.projectId, title: p.modpack.name } : null}
@@ -325,6 +336,7 @@
     onclick={() => picker?.click()}
     disabled={adding || app.busy}>{adding ? '넣는 중…' : '내 파일 넣기'}</button
   >
+  {#if takesPack}<button onclick={() => (recommending = true)} disabled={app.busy}>추천 모드</button>{/if}
   {#if takesPack && !p.modpack}<button onclick={() => (packing = true)} disabled={app.busy}>모드팩 넣기</button>{/if}
   <input bind:this={picker} type="file" accept=".jar" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
   <span class="grow"></span>

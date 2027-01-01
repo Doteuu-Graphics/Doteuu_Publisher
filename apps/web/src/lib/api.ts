@@ -69,7 +69,7 @@ export const SOFTWARE_LABEL: Record<SoftwareName, string> = {
   forge: 'Forge',
 };
 export type Role = 'single' | 'proxy' | 'backend';
-export type Sync = 'enforce' | 'initial';
+export type Sync = 'enforce' | 'initial' | 'update';
 
 export interface Address {
   host: string;
@@ -121,6 +121,8 @@ export interface Item {
   notes?: string[];
   /** 공개 저장소에 올리지 않음: 작업 저장소에만 두고 서버 엔진이 토큰으로 받는다 */
   private?: boolean;
+  /** 서버 설정: 고치기 시작한 서버 쪽 내용의 해시 */
+  basedOn?: string;
 }
 export interface Project {
   format: string;

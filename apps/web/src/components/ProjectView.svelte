@@ -5,6 +5,7 @@
   import L10nTab from './L10nTab.svelte';
   import ServersTab from './ServersTab.svelte';
   import FilesTab from './FilesTab.svelte';
+  import ConfigsTab from './ConfigsTab.svelte';
   import SettingsTab from './SettingsTab.svelte';
   import NoticesTab from './NoticesTab.svelte';
 
@@ -26,6 +27,7 @@
   {#if app.tab === 'content'}<ContentTab />
   {:else if app.tab === 'l10n'}<L10nTab />
   {:else if app.tab === 'files'}<FilesTab />
+  {:else if app.tab === 'configs'}<ConfigsTab />
   {:else if app.tab === 'servers'}<ServersTab />
   {:else if app.tab === 'notices'}<NoticesTab />
   {:else}<SettingsTab />{/if}

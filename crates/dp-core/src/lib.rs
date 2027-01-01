@@ -16,6 +16,7 @@ pub mod api;
 pub mod check;
 pub mod classify;
 pub mod compat;
+pub mod configs;
 pub mod diff;
 pub mod dist;
 pub mod error;

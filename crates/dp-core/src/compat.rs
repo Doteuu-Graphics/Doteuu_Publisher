@@ -242,6 +242,7 @@ mod tests {
             placements: vec![Placement { target: target.into(), path: path.into(), sync: SyncPolicy::Enforce, group: None, file: Some(file) }],
             notes: Vec::new(),
             private: false,
+            based_on: None,
         }
     }
 

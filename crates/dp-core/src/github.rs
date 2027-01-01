@@ -148,6 +148,19 @@ pub fn asset_api(api: &str, owner: &str, repo: &str, id: u64) -> String {
     format!("{api}/repos/{owner}/{repo}/releases/assets/{id}")
 }
 
+/// A file path inside a request address
+fn in_url(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn decode(v: &Value) -> Result<Vec<u8>> {
     let text: String = v["content"].as_str().unwrap_or_default().chars().filter(|c| !c.is_whitespace()).collect();
     B64.decode(text).map_err(|e| Error::Network(format!("GitHub: {e}")))
@@ -352,7 +365,7 @@ impl GitHub {
         crate::check::check_path(path).map_err(invalid)?;
         let (s, v) = self.json(
             "GET",
-            &self.api(&format!("/repos/{owner}/{repo}/contents/{path}?ref={branch}")),
+            &self.api(&format!("/repos/{owner}/{repo}/contents/{}?ref={branch}", in_url(path))),
             None,
         )?;
         match s {
@@ -389,7 +402,7 @@ impl GitHub {
         crate::check::check_path(path).map_err(invalid)?;
         let (s, v) = self.json(
             "GET",
-            &self.api(&format!("/repos/{owner}/{repo}/contents/{path}?ref={branch}")),
+            &self.api(&format!("/repos/{owner}/{repo}/contents/{}?ref={branch}", in_url(path))),
             None,
         )?;
         match s {
@@ -402,6 +415,21 @@ impl GitHub {
             404 => Ok(None),
             _ => Err(self.fail("파일 읽기", s, &v)),
         }
+    }
+
+    /// Newest commits that changed a file (up to 30): commit, time
+    pub fn commits(&self, owner: &str, repo: &str, branch: &str, path: &str) -> Result<Vec<(String, String)>> {
+        check_ref_name(branch)?;
+        let url = format!("/repos/{owner}/{repo}/commits?sha={branch}&per_page=30&path={}", in_url(path));
+        let (s, v) = self.json("GET", &self.api(&url), None)?;
+        if s != 200 {
+            return Err(self.fail("기록 읽기", s, &v));
+        }
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((c["sha"].as_str()?.to_owned(), c["commit"]["committer"]["date"].as_str()?.to_owned())))
+            .collect())
     }
 
     /// Content of a blob (up to 100 MB on GitHub)

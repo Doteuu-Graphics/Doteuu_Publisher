@@ -28,7 +28,8 @@ use crate::store::{FILES_DIR, PROJECT_FILE, Store};
 const ROOT: &str = "work";
 const SNAPSHOT: &str = "snapshot.json";
 const FORMAT: &str = "dot.publisher-work";
-const VERSION: u32 = 1;
+/// Newest save this publisher reads
+const VERSION: u32 = 2;
 /// Release that holds the larger files, and the private files the Server Engine fetches
 pub const RELEASE: &str = "dot-files";
 /// Own files up to this size go into the commit, larger ones into the release
@@ -262,6 +263,19 @@ struct Remote {
     snapshot: Option<Snapshot>,
 }
 
+/// Where a save keeps a file of a server's folder
+pub(crate) fn saved_path(dist: &str, server: &str, file: &str) -> String {
+    format!("{}servers/{server}/{file}", folder(dist))
+}
+
+/// Version 2: a server sends files with `sync: update` (older publishers cannot open it)
+fn version(store: &Store, dist: &Dist) -> u32 {
+    let updates = |id: &String| {
+        store.load(id).is_ok_and(|p| p.items.iter().flat_map(|i| &i.placements).any(|p| p.sync == crate::project::SyncPolicy::Update))
+    };
+    if dist.servers.iter().any(updates) { 2 } else { 1 }
+}
+
 fn folder(id: &str) -> String {
     format!("{ROOT}/{id}/project/")
 }
@@ -427,7 +441,7 @@ pub fn save(gh: &GitHub, store: &Store, dist: &Dist, force: bool, progress: &dyn
         remote.blobs.keys().filter(|p| !keep.contains(p.as_str())).map(|p| format!("{base_path}{p}")).collect();
     let snapshot = Snapshot {
         format: FORMAT.into(),
-        version: VERSION,
+        version: version(store, dist),
         id: dist.id.clone(),
         name: dist.name.clone(),
         servers: dist.servers.iter().filter_map(|s| store.load(s).ok()).map(|s| s.name).collect(),

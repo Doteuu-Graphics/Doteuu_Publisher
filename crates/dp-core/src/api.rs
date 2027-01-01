@@ -389,14 +389,70 @@ fn sync_notices(ctx: &Ctx, server_id: &str) -> Value {
     run().unwrap_or_else(|e| json!({ "published": "failed", "error": e.to_string() }))
 }
 
+/// Settings files of a server program (crate::configs)
+fn configs_call(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
+    use crate::configs::{Place, Text, Who, check_syntax};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Q {
+        project_id: String,
+        target: String,
+        #[serde(default)]
+        path: String,
+        /// Commit to read from
+        #[serde(default)]
+        at: String,
+        /// Hash of the server's copy shown on the screen
+        #[serde(default)]
+        server: Option<String>,
+        #[serde(default)]
+        who: Option<Who>,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        crlf: bool,
+        /// Save although the syntax looks wrong
+        #[serde(default)]
+        force: bool,
+    }
+    let store = &ctx.store;
+    let q: Q = params(p)?;
+    let project = store.load(&q.project_id)?;
+    let target = project.target(&q.target).ok_or_else(|| Error::NotFound(q.target.clone()))?;
+    let dist = store.dist_of(&project.id).ok_or_else(|| invalid("프로젝트에 들어 있지 않은 서버예요"))?;
+    let w = dist.work.as_ref().ok_or_else(|| invalid("서버 설정을 불러오려면 프로젝트 설정에서 작업 저장소를 먼저 정하세요."))?;
+    let place = Place { project: &project, target, dist: &dist.id };
+    Ok(match method {
+        "configs.list" => to(&place.list(&ctx.github_client()?, w, store)?),
+        // the edited copy, or with `at` the server's
+        "configs.read" => match &q.server {
+            Some(sha) => to(&place.server_text(&ctx.github_client()?, w, &q.at, &q.path, sha)?),
+            None => to(&place.own_text(store, &q.path)?),
+        },
+        "configs.history" => to(&place.history(&ctx.github_client()?, w, &q.path)?),
+        "configs.version" => to(&place.version(&ctx.github_client()?, w, &q.at, &q.path, q.who.unwrap_or(Who::Server))?),
+        "configs.save" => {
+            if !q.force
+                && let Some(problem) = check_syntax(&q.path, &q.text)
+            {
+                return Ok(json!({ "problem": problem }));
+            }
+            let saved = place.save(store, &q.path, &Text { text: q.text, crlf: q.crlf }, q.server)?;
+            store.save(&saved)?;
+            json!({ "project": saved })
+        }
+        _ => return Err(Error::NotFound(method.into())),
+    })
+}
+
 /// Folder under `files/` where "내 파일 넣기" keeps the jars it copied in
 const JARS_DIR: &str = "jars";
 
-/// Deletes a jar the publisher copied into `files/jars/` once no item uses it
-fn remove_jar_copy(store: &Store, project: &Project, path: &str) -> Result<()> {
+/// Deletes a jar the publisher copied into `files/jars/`, or an edited settings file, once no item uses it
+fn remove_own_copy(store: &Store, project: &Project, path: &str) -> Result<()> {
     let in_use = project.items.iter().any(|i| matches!(&i.source, ItemSource::Local { path: p, .. } if p == path));
-    let prefix = format!("{JARS_DIR}/");
-    if in_use || !path.starts_with(&prefix) || path[prefix.len()..].contains('/') {
+    let jar = path.strip_prefix(&format!("{JARS_DIR}/")).is_some_and(|rest| !rest.contains('/'));
+    if in_use || !(jar || path.starts_with(&format!("{}/", crate::configs::DIR))) {
         return Ok(());
     }
     let file = store.project_dir(&project.id)?.join(crate::store::FILES_DIR).join(path);
@@ -464,10 +520,11 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
         placements,
         notes: note_list,
         private: was_private,
+        based_on: None,
             });
     store.save(&project)?;
     if let Some(old_path) = old_path.filter(|o| *o != path) {
-        remove_jar_copy(store, &project, &old_path)?;
+        remove_own_copy(store, &project, &old_path)?;
     }
     let added = project.items.last().expect("just pushed");
     Ok(json!({
@@ -1228,6 +1285,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: ByDist = params(p)?;
             purge_private(ctx, &q.dist_id)
         }
+        m if m.starts_with("configs.") => configs_call(ctx, m, p),
         m if m.starts_with("work.") => work_call(ctx, m, p),
         "items.setPrivate" => {
             #[derive(Deserialize)]
@@ -1500,6 +1558,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 }],
                 notes: Vec::new(),
                 private: false,
+                based_on: None,
                             });
             store.save(&project)?;
             Ok(to(&project))
@@ -1520,9 +1579,9 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 return Err(Error::NotFound(q.item_id));
             }
             store.save(&project)?;
-            // a jar put in by "내 파일 넣기" was copied in by the publisher: its copy goes too
+            // jars and settings files were put there by the publisher: their copy goes too
             if let Some(ItemSource::Local { path, .. }) = removed {
-                remove_jar_copy(store, &project, &path)?;
+                remove_own_copy(store, &project, &path)?;
             }
             Ok(to(&project))
         }
@@ -1875,6 +1934,7 @@ fn add_modrinth(ctx: &Ctx, project: &mut Project, root: &str, root_version: Opti
             placements: plan.placements,
             notes: plan.notes,
             private: false,
+            based_on: None,
         });
     }
     // optional dependencies worth offering: not in the project yet
@@ -2152,6 +2212,7 @@ mod tests {
             placements: places,
             notes: Vec::new(),
             private: false,
+            based_on: None,
         };
         project.items = vec![local("local:jars/x.jar", vec![place("lobby")]), local("local:jars/p.jar", vec![place("proxy")])];
         ctx.store.save(&project).unwrap();
@@ -2750,5 +2811,103 @@ mod tests {
         fake.lock().unwrap().assets.insert("ab".repeat(32), b"old".to_vec());
         assert_eq!(call(&a, "publish.cleanup", json!({ "distId": "dot", "apply": true })).unwrap()["count"], 1);
         assert_eq!(fake.lock().unwrap().assets.len(), 1);
+    }
+
+    /// The engine sent settings → read, edit, publish → the server has the edit → it changes again
+    #[test]
+    fn edits_server_settings() {
+        use crate::hosting::tests::{Fake, put_configs, serve};
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(Fake { created: true, ..Default::default() }));
+        let base = serve(fake.clone(), "tok-1");
+        let tmp = tempfile::tempdir().unwrap();
+        let a = github_ctx(tmp.path().join("a"), &base);
+        call(&a, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        call(&a, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&a, "projects.create", single("lobby")).unwrap();
+        let mut d = call(&a, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&a, "dists.save", json!({ "dist": d })).unwrap();
+        let target = a.store.load("lobby").unwrap().targets[0].id.clone();
+        let ask = |m: &str, extra: Value| {
+            let mut q = json!({ "projectId": "lobby", "target": target });
+            q.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(&a, m, q)
+        };
+        assert!(ask("configs.list", json!({})).is_err(), "needs a work repository");
+        call(&a, "work.create", json!({ "repo": "w" })).unwrap();
+        call(&a, "work.set", json!({ "distId": "dot", "owner": "o", "repo": "w" })).unwrap();
+        let empty = ask("configs.list", json!({})).unwrap();
+        assert_eq!((&empty["sentAt"], empty["rows"].as_array().unwrap().len()), (&Value::Null, 0));
+
+        let path = "plugins/Shop/가격 표.yml";
+        let send = |text: &str| {
+            let files = [(path.to_owned(), text.as_bytes().to_vec()), ("plugins/Shop/b.json".to_owned(), b"{}".to_vec())];
+            put_configs(fake.lock().unwrap().work.as_mut().unwrap(), "lobby", "server", &files);
+        };
+        let row = |list: &Value| list["rows"].as_array().unwrap().iter().find(|r| r["path"] == path).unwrap().clone();
+        send("price: 1\r\nname: a\r\n");
+        let list = ask("configs.list", json!({})).unwrap();
+        assert_eq!((&list["sentAt"], &list["left"][0]["reason"]), (&json!("2027-01-01T12:00:00Z"), &json!("secret")));
+        let r = row(&list);
+        assert_eq!(r["state"], "server");
+        let text = ask("configs.read", json!({ "at": list["at"], "path": path, "server": r["server"] })).unwrap();
+        assert_eq!(text, json!({ "text": "price: 1\nname: a\n", "crlf": true }));
+        assert!(ask("configs.read", json!({ "at": list["at"], "path": path, "server": "00" })).is_err());
+
+        // a syntax mistake is told first; a path the engine manages is refused
+        let save = |text: &str, server: &Value, force: bool| {
+            ask("configs.save", json!({ "path": path, "text": text, "crlf": true, "server": server, "force": force }))
+        };
+        assert!(save("price: [\n", &r["server"], false).unwrap()["problem"]["line"].is_number());
+        assert!(a.store.load("lobby").unwrap().items.is_empty());
+        assert!(ask("configs.save", json!({ "path": "server.properties", "text": "a=1" })).is_err());
+        let p = save("price: 2\nname: a\n", &r["server"], false).unwrap();
+        assert_eq!((&p["project"]["items"][0]["private"], &p["project"]["items"][0]["placements"][0]["sync"]), (&json!(true), &json!("update")));
+        let item = p["project"]["items"][0]["id"].clone();
+        assert_eq!(row(&ask("configs.list", json!({})).unwrap())["state"], "edited");
+        call(&a, "work.save", json!({ "distId": "dot" })).unwrap();
+
+        // published as a private file that is placed once
+        let out = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        {
+            let f = fake.lock().unwrap();
+            let name = out["published"]["servers"][0]["serverManifests"][0][1].as_str().unwrap();
+            let m: Value = serde_json::from_slice(&f.files[name]).unwrap();
+            let e = m["files"].as_array().unwrap().iter().find(|e| e["path"] == path).unwrap();
+            assert_eq!(e["sync"], "update");
+            assert!(e["sources"][0]["url"].as_str().unwrap().starts_with("https://api.github.com/repos/o/w/releases/assets/"));
+            let sha = e["hashes"]["sha256"].as_str().unwrap();
+            assert_eq!(f.work.as_ref().unwrap().assets[sha], b"price: 2\r\nname: a\r\n");
+            assert!(!f.assets.contains_key(sha) && !f.files.values().any(|b| b.starts_with(b"price:")), "nothing public");
+        }
+
+        // the server took it, then a mod rewrote it
+        send("price: 2\r\nname: a\r\n");
+        assert_eq!(row(&ask("configs.list", json!({})).unwrap())["state"], "applied");
+        send("price: 2\r\nname: b\r\n");
+        let list = ask("configs.list", json!({})).unwrap();
+        assert_eq!(row(&list)["state"], "changed");
+        // seen and kept as it is here
+        save("price: 2\nname: a\n", &row(&list)["server"], false).unwrap();
+        assert_eq!(row(&ask("configs.list", json!({})).unwrap())["state"], "edited");
+
+        let history = ask("configs.history", json!({ "path": path })).unwrap();
+        let of = |who: &str| history.as_array().unwrap().iter().filter(|h| h["who"] == who).cloned().collect::<Vec<_>>();
+        assert_eq!((of("server").len(), of("own").len()), (3, 1));
+        let first = of("server").pop().unwrap();
+        let old = ask("configs.version", json!({ "path": path, "at": first["commit"], "who": "server" })).unwrap();
+        assert_eq!(old["text"], "price: 1\nname: a\n");
+
+        // another PC gets the edit with the work; stopping removes the copy
+        let b = github_ctx(tmp.path().join("b"), &base);
+        call(&b, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        call(&a, "work.save", json!({ "distId": "dot" })).unwrap();
+        call(&b, "work.bring", json!({ "owner": "o", "repo": "w", "distId": "dot" })).unwrap();
+        assert_eq!(b.store.load("lobby").unwrap().items.len(), 1);
+        call(&a, "items.remove", json!({ "projectId": "lobby", "itemId": item })).unwrap();
+        assert!(!a.store.project_dir("lobby").unwrap().join("files/configs/server").join(path).exists());
+        assert_eq!(row(&ask("configs.list", json!({})).unwrap())["state"], "server");
     }
 }

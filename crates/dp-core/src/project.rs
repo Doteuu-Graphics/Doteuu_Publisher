@@ -240,6 +240,9 @@ pub struct Item {
     /// only the Server Engine fetches it, with a token. Server side only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
+    /// Server settings (crate::configs): hash of the server's copy this edit was made from
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -291,6 +294,8 @@ pub enum SyncPolicy {
     #[default]
     Enforce,
     Initial,
+    /// Placed once per version; later changes on the server stay (MANIFEST_V1 §3.1)
+    Update,
 }
 
 fn is_enforce(s: &SyncPolicy) -> bool {

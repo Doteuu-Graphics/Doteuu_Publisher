@@ -527,6 +527,8 @@ pub(crate) mod tests {
         /// `o/w`: a private repository with the same routes
         pub work: Option<Box<Fake>>,
         pub private: bool,
+        /// Commit → every file as it was then
+        pub past: Vec<(String, HashMap<String, Vec<u8>>)>,
     }
 
     /// The fake GitHub for trying the screens by hand, with two `dp-dev`s as two PCs:
@@ -535,9 +537,52 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn fake_github_to_look_at() {
-        let fake = Arc::new(Mutex::new(Fake { created: true, ..Fake::default() }));
+        let mut state = Fake { created: true, ..Fake::default() };
+        // `DP_FAKE_CONFIGS=<a server folder>`: settings the engine sent for the server `cobbleverse`
+        if let Ok(dir) = std::env::var("DP_FAKE_CONFIGS") {
+            let mut work = Fake { private: true, head: Some("c1".into()), commits: 1, ..Fake::default() };
+            let mut list = Vec::new();
+            let mut dirs = vec![std::path::PathBuf::from(&dir)];
+            while let Some(d) = dirs.pop() {
+                for e in std::fs::read_dir(d).unwrap().flatten() {
+                    if e.path().is_dir() {
+                        dirs.push(e.path());
+                        continue;
+                    }
+                    let bytes = std::fs::read(e.path()).unwrap();
+                    if bytes.len() > 1 << 20 || std::str::from_utf8(&bytes).is_err() {
+                        continue;
+                    }
+                    let path = e.path().strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
+                    list.push((path, bytes));
+                }
+            }
+            put_configs(&mut work, "cobbleverse", "server", &list);
+            state.work = Some(Box::new(work));
+        }
+        let fake = Arc::new(Mutex::new(state));
         println!("{}", serve_at("127.0.0.1:25599", fake, "tok-1"));
         std::thread::sleep(std::time::Duration::from_secs(1800));
+    }
+
+    /// What the Server Engine commits when it sends a server's settings
+    pub fn put_configs(f: &mut Fake, server: &str, target: &str, files: &[(String, Vec<u8>)]) {
+        let base = format!("configs/{server}/{target}");
+        f.files.retain(|p, _| !p.starts_with(&format!("{base}/")));
+        let list: Vec<Value> =
+            files.iter().map(|(p, b)| json!({ "path": p, "size": b.len(), "sha256": crate::work::sha(b) })).collect();
+        let index = json!({
+            "format": "dot.server-configs", "schemaVersion": 1, "server": server, "target": target,
+            "sentAt": "2027-01-01T12:00:00Z", "minecraft": "1.21.1", "files": list,
+            "left": [{ "path": "config/hook.json", "reason": "secret" }], "future": true,
+        });
+        f.files.insert(format!("{base}/index.json"), serde_json::to_vec(&index).unwrap());
+        for (p, b) in files {
+            f.files.insert(format!("{base}/files/{p}"), b.clone());
+        }
+        f.commits += 1;
+        f.head = Some(format!("c{}", f.commits));
+        f.past.push((f.head.clone().unwrap(), f.files.clone()));
     }
 
     pub fn serve(state: Arc<Mutex<Fake>>, token: &'static str) -> String {
@@ -573,6 +618,20 @@ pub(crate) mod tests {
             }
         });
         addr
+    }
+
+    fn from_url(s: &str) -> String {
+        let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            if b[i] == b'%' {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
     }
 
     /// Numbers the assets by name, so ids stay the same between requests
@@ -638,9 +697,25 @@ pub(crate) mod tests {
                 s.head = Some(format!("c{}", s.commits));
                 (201, json!({}))
             }
+            ("GET", "/repos/o/r/commits") => {
+                let path = from_url(url.split("path=").nth(1).unwrap());
+                let mut list = Vec::new();
+                let mut before: Option<&Vec<u8>> = None;
+                for (i, (c, files)) in s.past.iter().enumerate() {
+                    let now = files.get(&path);
+                    if now != before {
+                        let date = format!("2027-01-01T00:{:02}:{:02}Z", i / 60, i % 60);
+                        list.insert(0, json!({ "sha": c, "commit": { "committer": { "date": date } } }));
+                    }
+                    before = now;
+                }
+                (200, json!(list))
+            }
             ("GET", p) if p.starts_with("/repos/o/r/contents/") => {
-                let path = &p["/repos/o/r/contents/".len()..];
-                if let Some(f) = s.files.get(path) {
+                let path = &from_url(&p["/repos/o/r/contents/".len()..]);
+                let at = url.split("ref=").nth(1).unwrap_or("main");
+                let files = s.past.iter().find(|(c, _)| c == at).map_or(&s.files, |(_, f)| f);
+                if let Some(f) = files.get(path) {
                     if f.len() > 1_000_000 {
                         // as GitHub answers for files over 1 MB
                         return (200, json!({ "content": "", "encoding": "none", "sha": crate::work::sha(f) }));
@@ -727,6 +802,7 @@ pub(crate) mod tests {
             }
             ("PATCH", "/repos/o/r/git/refs/heads/main") => {
                 s.head = v["sha"].as_str().map(str::to_owned);
+                s.past.push((s.head.clone().unwrap(), s.files.clone()));
                 (200, json!({}))
             }
             ("GET", "/repos/o/r/releases/tags/dot-files") => {

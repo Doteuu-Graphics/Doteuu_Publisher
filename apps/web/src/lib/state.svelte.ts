@@ -3,11 +3,12 @@
 import { call, type Dist, type DistSummary, type Project } from './api';
 
 /** 서버 화면의 탭 */
-export type Tab = 'content' | 'l10n' | 'files' | 'notices' | 'servers' | 'settings';
+export type Tab = 'content' | 'l10n' | 'files' | 'configs' | 'notices' | 'servers' | 'settings';
 export const TABS: { id: Tab; label: string }[] = [
   { id: 'content', label: '모드·플러그인' },
   { id: 'l10n', label: '한글화' },
   { id: 'files', label: '파일' },
+  { id: 'configs', label: '서버 설정' },
   { id: 'notices', label: '공지' },
   { id: 'servers', label: '구성' },
   { id: 'settings', label: '설정' },

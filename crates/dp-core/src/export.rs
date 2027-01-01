@@ -301,6 +301,9 @@ fn entry(
                 (std::fs::read(&src).map_err(io("read", &src))?, None)
             };
             let sha = sha256_hex(&bytes);
+            if unpacked.is_some() && p.sync == SyncPolicy::Update {
+                return Err(invalid(format!("{path}: 폴더는 \"바뀔 때만\"으로 보낼 수 없어요")));
+            }
             if let Some(total) = unpacked {
                 m.insert("type".into(), json!("archive"));
                 m.insert("unpackedSize".into(), json!(total));
@@ -328,8 +331,10 @@ fn entry(
             object = Some((sha, bytes));
         }
     }
-    if p.sync == SyncPolicy::Initial {
-        m.insert("sync".into(), json!("initial"));
+    match p.sync {
+        SyncPolicy::Enforce => {}
+        SyncPolicy::Initial => drop(m.insert("sync".into(), json!("initial"))),
+        SyncPolicy::Update => drop(m.insert("sync".into(), json!("update"))),
     }
     if let Some(g) = &p.group {
         m.insert("group".into(), json!(g));
@@ -1101,6 +1106,7 @@ mod tests {
             placements: planned.placements,
             notes: planned.notes,
             private: false,
+            based_on: None,
         });
         std::fs::create_dir_all(dir.join("files/dot")).unwrap();
         std::fs::write(dir.join("files/options.txt"), "lang:ko_kr\n").unwrap();
@@ -1122,6 +1128,7 @@ mod tests {
                 }],
                 notes: Vec::new(),
                 private: false,
+                based_on: None,
             });
         }
         p
@@ -1170,6 +1177,7 @@ mod tests {
                         placements: planned.placements,
                         notes: planned.notes,
                         private: false,
+                        based_on: None,
                     });
                 }
             }

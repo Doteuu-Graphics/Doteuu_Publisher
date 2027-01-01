@@ -873,7 +873,9 @@ pub fn save_texts(dir: &Path, scan: &Scan, strings: &BTreeMap<String, String>) -
             continue;
         };
         let source = places[0].1;
-        let value = value.trim_end_matches(['\r', '\n']);
+        // line breaks at the end are the source's own: an editor or an AI easily loses them
+        let breaks = |s: &str| s.trim_end_matches(['\r', '\n']).len();
+        let value = format!("{}{}", &value[..breaks(value)], &source[breaks(source)..]);
         if value.trim().is_empty() {
             for (ns, _) in places {
                 if let Some(m) = all.get_mut(*ns) {
@@ -886,7 +888,7 @@ pub fn save_texts(dir: &Path, scan: &Scan, strings: &BTreeMap<String, String>) -
             out.unchanged += 1;
             continue;
         }
-        if let Some(problem) = token_problem(source, value) {
+        if let Some(problem) = token_problem(source, &value) {
             out.broken.push(Broken {
                 key: key.clone(),
                 source: source.to_owned(),
@@ -1529,6 +1531,7 @@ mod tests {
                 [
                     ("a".to_owned(), "Open".to_owned()),
                     ("b".to_owned(), "Hi %s".to_owned()),
+                    ("d".to_owned(), "List:\n".to_owned()),
                 ]
                 .into(),
             )]
@@ -1555,13 +1558,15 @@ mod tests {
                 ("a".to_owned(), "열기".to_owned()),
                 ("b".to_owned(), "안녕".to_owned()),
                 ("c".to_owned(), "?".to_owned()),
+                ("d".to_owned(), "목록:".to_owned()),
             ]
             .into(),
         )
         .unwrap();
-        assert_eq!((r.saved, r.unknown, r.broken.len()), (1, 1, 1));
+        assert_eq!((r.saved, r.unknown, r.broken.len()), (2, 1, 1));
         let saved = texts_of(dir.path()).unwrap();
         assert_eq!(saved["m"]["a"], "열기");
+        assert_eq!(saved["m"]["d"], "목록:\n", "the line break at the end came back");
         let lines = Lines::new(&p, dir.path(), &scan, &saved).unwrap();
         assert_eq!(lines.missing(&scan.jars[0].1), [("m", "b", "Hi %s")]);
         assert_eq!(batch(&scan, &lines, &["x".to_owned()], 1000).len(), 1);

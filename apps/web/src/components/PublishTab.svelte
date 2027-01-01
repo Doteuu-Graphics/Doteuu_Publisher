@@ -248,9 +248,9 @@
           <span class="title">{s.name} <span class="muted small">{statusLabel[s.status]}</span></span>
           {#each s.changes as c}
             <span class="desc change">
-              <span class="chip" class:accent={c.kind === 'added'} class:warn={c.kind === 'removed'}>{kindLabel[c.kind]}</span>
+              <span class="chip" class:accent={c.kind === 'added'} class:warn={c.kind === 'removed'}>{c.kind === 'updated' && !c.from && !c.to ? '내용 변경' : kindLabel[c.kind]}</span>
               {c.name}
-              {#if c.kind === 'updated'}<span class="mono">{c.from ?? '?'} → {c.to ?? '?'}</span>{:else if c.to || c.from}<span class="mono">{c.to ?? c.from}</span>{/if}
+              {#if c.kind === 'updated' && (c.from || c.to)}<span class="mono">{c.from ?? '?'} → {c.to ?? '?'}</span>{:else if c.to || c.from}<span class="mono">{c.to ?? c.from}</span>{/if}
               <span class="muted">· {c.side}</span>
             </span>
           {/each}

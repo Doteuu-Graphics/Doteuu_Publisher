@@ -22,7 +22,13 @@ fn main() {
         .unwrap_or(25590);
     let store = Store::detect().expect("data folder");
     eprintln!("dp-dev: data {}", store.root().display());
-    let ctx = Arc::new(Ctx::new(store));
+    let mut ctx = Ctx::new(store);
+    // a fake GitHub on this PC, for trying the screens (dp-core `fake_github_to_look_at`)
+    if let Some(base) = std::env::var("DP_DEV_GITHUB").ok().filter(|b| b.starts_with("http://127.0.0.1:")) {
+        ctx.github = dp_core::github::Endpoints { api: base.clone(), uploads: base.clone(), web: base };
+        ctx.secrets = Box::new(dp_core::secrets::MemorySecrets::default());
+    }
+    let ctx = Arc::new(ctx);
     let server = Server::http(("127.0.0.1", port)).expect("listen");
     eprintln!("dp-dev: http://127.0.0.1:{port}/rpc");
     for request in server.incoming_requests() {

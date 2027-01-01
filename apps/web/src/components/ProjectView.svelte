@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
+  import WorkBar from './WorkBar.svelte';
   import ContentTab from './ContentTab.svelte';
   import L10nTab from './L10nTab.svelte';
   import ServersTab from './ServersTab.svelte';
@@ -10,6 +11,7 @@
   const p = $derived(app.current!);
 </script>
 
+{#if app.dist?.work}{#key app.dist.id}<WorkBar quiet />{/key}{/if}
 <header>
   {#if app.dist}
     <button class="crumb" onclick={() => app.run(() => app.openDist(app.dist!.id))}>{app.dist.name} ›</button>

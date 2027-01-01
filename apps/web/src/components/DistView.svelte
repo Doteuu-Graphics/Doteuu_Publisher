@@ -4,6 +4,8 @@
   import { app } from '../lib/state.svelte';
   import PublishTab from './PublishTab.svelte';
   import DistSettings from './DistSettings.svelte';
+  import WorkBar from './WorkBar.svelte';
+  import { work } from '../lib/work.svelte';
 
   const d = $derived(app.dist!);
   const servers = $derived(app.dists.find((x) => x.id === d.id)?.servers ?? []);
@@ -69,7 +71,8 @@
   <div class="muted meta">서버 {servers.length} · {repo}</div>
 </header>
 
-{#key d.id}
+{#key `${d.id} ${work.taken}`}
+  {#if d.work}{#key d.work.repo}<WorkBar />{/key}{/if}
   {#if app.projectTab === 'servers'}
     <div class="section-title">
       <span class="grow">런처에 보일 서버</span>

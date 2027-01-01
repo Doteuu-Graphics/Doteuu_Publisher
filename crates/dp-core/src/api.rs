@@ -433,9 +433,8 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
     if old.is_none() && project.items.iter().any(|i| i.id == id) {
         return Err(invalid(format!("{file_name}은(는) 이미 들어 있어요.")));
     }
-    let mut note_list = vec![
-        "직접 넣은 파일이에요. 의존성 검사·업데이트 확인에서 빠지고, 게시하면 이 파일을 저장소에 올려요(재배포가 허락된 파일인지 확인하세요).".to_owned(),
-    ];
+    let was_private = old.is_some_and(|at| project.items[at].private);
+    let mut note_list = vec![own_file_note(was_private).to_owned()];
     note_list.extend(notes);
     let file = store.project_dir(&project.id)?.join(crate::store::FILES_DIR).join(&path);
     if let Some(parent) = file.parent() {
@@ -444,11 +443,9 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
     std::fs::write(&file, &bytes).map_err(crate::error::io("write", &file))?;
     let mut old_version = None;
     let mut old_path = None;
-    let mut was_private = false;
     if let Some(at) = old {
         // keep how it was: optional group on the client, sync policy
         let before = project.items.remove(at);
-        was_private = before.private;
         for pl in &mut placements {
             if let Some(o) = before.placements.iter().find(|o| o.target == pl.target) {
                 pl.group = o.group.clone();
@@ -480,6 +477,15 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
         "targets": added.placements.iter().map(|p| p.target.clone()).collect::<Vec<_>>(),
         "replaced": old_version.map(|v| json!({ "from": v })),
     }))
+}
+
+/// The note every own jar carries
+fn own_file_note(private: bool) -> &'static str {
+    if private {
+        "직접 넣은 비공개 파일이에요. 의존성 검사·업데이트 확인에서 빠지고, 비공개 작업 저장소에만 올려요. 서버 엔진에 그 저장소의 읽기 전용 토큰을 넣어야 받을 수 있어요."
+    } else {
+        "직접 넣은 파일이에요. 의존성 검사·업데이트 확인에서 빠지고, 게시하면 이 파일을 저장소에 올려요(재배포가 허락된 파일인지 확인하세요)."
+    }
 }
 
 /// The private work repository (crate::work)
@@ -1242,6 +1248,9 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             }
             if q.private && item.placements.iter().any(|p| p.target == CLIENT) {
                 return Err(invalid("플레이어에게 가는 파일은 비공개로 둘 수 없어요. 런처는 로그인 없이 받아야 해요."));
+            }
+            for n in item.notes.iter_mut().filter(|n| *n == own_file_note(item.private)) {
+                *n = own_file_note(q.private).into();
             }
             item.private = q.private;
             store.save(&project)?;

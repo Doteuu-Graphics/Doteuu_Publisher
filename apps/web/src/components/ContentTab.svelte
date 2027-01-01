@@ -188,6 +188,13 @@
 
   const modrinthItems = $derived(p.items.filter((i) => i.source.provider === 'modrinth'));
   // "내 파일 넣기"로 넣은 jar (files/jars/)
+  const hasWork = $derived(!!app.dist?.work);
+  async function setPrivate(item: Item, box: HTMLInputElement) {
+    const want = box.checked;
+    const r = await app.run(() => call<Project>('items.setPrivate', { projectId: p.id, itemId: item.id, private: want }));
+    if (r) app.replace(r);
+    else box.checked = !want;
+  }
   const isOwnJar = (i: Item) => i.source.provider === 'local' && i.source.path.startsWith('jars/');
   const listed = $derived(p.items.filter((i) => i.source.provider === 'modrinth' || isOwnJar(i)));
 
@@ -402,6 +409,7 @@
           <span class="desc">{where(item)}</span>
         </div>
         {#if isOwnJar(item)}<span class="chip" title="직접 넣은 파일">내 파일</span>{/if}
+        {#if item.private}<span class="chip accent" title="공개 저장소에 올리지 않아요">비공개</span>{/if}
         {#if notes.length}<span class="chip warn" title={notes.join('\n')}>주의 {notes.length}</span>{/if}
         {#if updatesOf(item).length}<span class="chip accent" title="업데이트가 있어요">{updatesOf(item)[0].from} → {updatesOf(item)[0].to.versionNumber}</span>{/if}
         <span class="mono muted ver-sum">{version(item)}</span>
@@ -442,6 +450,12 @@
           <div class="row foot">
             {#if isOwnJar(item)}
               <span class="muted small">새 판은 그 jar를 다시 넣으면 바뀌어요.</span>
+              {#if item.private || (hasWork && !item.placements.some((x) => x.target === CLIENT))}
+                <label class="private" title="유료 플러그인처럼 나눠 주면 안 되는 파일이에요. 비공개 작업 저장소에만 두고, 서버 엔진이 토큰으로 받아요.">
+                  <input type="checkbox" checked={item.private ?? false} disabled={app.busy} onchange={(e) => setPrivate(item, e.currentTarget)} />
+                  공개 저장소에 올리지 않기
+                </label>
+              {/if}
             {:else}
               {#each missingTargets(item) as t}
                 <button class="ghost" onclick={() => openPicker(item, t)}>+ {targetName(p, t)}</button>
@@ -462,6 +476,13 @@
 {/if}
 
 <style>
+  .private {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
   .drop {
     position: relative;
   }

@@ -4,10 +4,13 @@
   import { call, type Dist } from '../lib/api';
   import { github, type RemoteProject, type RepoSummary } from '../lib/github.svelte';
   import { app } from '../lib/state.svelte';
+  import { when, type WorkProject } from '../lib/work.svelte';
 
   let newName = $state('dot-dist');
   let created = $state<string | null>(null);
   let open = $state<string | null>(null);
+  /** 비공개 작업 저장소에 저장된 프로젝트 */
+  let saved = $state<WorkProject[] | null>(null);
   let remote = $state<{ branch: string; projects: RemoteProject[] } | null>(null);
 
   onMount(() => app.run(() => github.loadRepos()));
@@ -25,7 +28,23 @@
     }
     open = r.fullName;
     remote = null;
+    saved = null;
+    if (r.private) {
+      saved = (await app.run(() => call<WorkProject[]>('work.list', { owner: r.owner, repo: r.name }))) ?? [];
+      return;
+    }
     remote = (await app.run(() => call<{ branch: string; projects: RemoteProject[] }>('github.remoteProjects', { owner: r.owner, repo: r.name }))) ?? null;
+  }
+
+  async function bringWork(r: RepoSummary, id: string) {
+    const ok = await app.run(async () => {
+      await call('work.bring', { owner: r.owner, repo: r.name, distId: id });
+      return true;
+    });
+    if (ok) {
+      await app.loadList();
+      await app.openDist(id);
+    }
   }
 
   async function bring(r: RepoSummary, id: string) {
@@ -41,9 +60,9 @@
 
 <div
   class="section-title"
-  title="게시할 공개 저장소예요. 도트 퍼블리셔가 만든 저장소에는 게시할 때 프로젝트도 함께 보관돼서, 다시 설치하거나 다른 PC에서도 가져올 수 있어요."
+  title="공개 저장소에는 게시하고, 비공개 저장소에는 작업을 저장해요. 어느 쪽에서든 보관된 프로젝트를 이 PC로 가져올 수 있어요."
 >
-  배포 저장소
+  내 저장소
 </div>
 <div class="group">
   {#if github.repos === null}
@@ -61,7 +80,20 @@
         </div>
         {#if open === r.fullName}
           <div class="projects">
-            {#if !remote}
+            {#if saved}
+              {#each saved as p (p.id)}
+                <div class="row">
+                  <span class="grow">{p.name} <span class="muted small">· 서버 {p.servers.join(', ') || '없음'} · {when(p.savedAt)} 저장</span></span>
+                  {#if p.here}
+                    <span class="chip" title="프로젝트 설정의 작업 저장소에서 이 저장소를 고르면 어느 쪽을 쓸지 정할 수 있어요">이 PC에 있음</span>
+                  {:else}
+                    <button class="primary" onclick={() => bringWork(r, p.id)} disabled={app.busy}>받아서 이어 하기</button>
+                  {/if}
+                </div>
+              {:else}
+                <span class="muted small">저장된 작업이 없어요.</span>
+              {/each}
+            {:else if !remote}
               <span class="muted small">살펴보는 중…</span>
             {:else if remote.projects.length === 0}
               <span class="muted small">보관된 프로젝트가 없어요.</span>

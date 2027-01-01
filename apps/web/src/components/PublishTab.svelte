@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { call, saveText, type DistProblem, type DistPublished, type Uploaded } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import { when, work } from '../lib/work.svelte';
 
   const d = $derived(app.dist!);
   let problems = $state<DistProblem[]>([]);
@@ -91,7 +92,22 @@
   /** 게시하는 동안만 진행 상황을 읽는다 */
   let progressText = $state<string | null>(null);
 
-  async function publish() {
+  /** 다른 PC에서 저장하거나 게시한, 이 PC가 아직 받지 않은 것 */
+  let stale = $state<{ kind: 'work' | 'published'; at: string | null } | null>(null);
+  /** 비공개로 바꿨지만 공개 저장소에 아직 남아 있는 파일 */
+  let exposed = $state(0);
+  let workError = $state('');
+
+  async function purge() {
+    if (!confirm(`공개 저장소에 남아 있는 비공개 파일 ${exposed}개를 지울까요?\n되돌릴 수 없어요. 아직 새 배포를 적용하지 않은 서버는 예전 주소로 이 파일을 받을 수 없어요.`)) return;
+    const r = await app.run(() => call<{ deleted: number }>('publish.purgePrivate', { distId: d.id }));
+    if (r) exposed = 0;
+  }
+
+  async function publish(force = false) {
+    if (force && !confirm('이 PC의 내용으로 게시할까요?\n다른 PC에서 바꾼 것은 배포와 작업 저장소에서 사라져요.')) return;
+    stale = null;
+    workError = '';
     result = null;
     uploaded = null;
     publishing = true;
@@ -104,9 +120,9 @@
       }
     }, 700);
     const r = await app.run(() =>
-      call<{ ok: boolean; problems?: DistProblem[]; published?: DistPublished; uploaded?: Uploaded; changes?: ServerDiff[] }>(
+      call<{ ok: boolean; problems?: DistProblem[]; published?: DistPublished; uploaded?: Uploaded; changes?: ServerDiff[]; stale?: NonNullable<typeof stale>; exposed?: number; work?: { error?: string } }>(
         'publish.run',
-        { distId: d.id },
+        { distId: d.id, force },
       ),
     );
     clearInterval(timer);
@@ -117,6 +133,9 @@
       result = r.published!;
       uploaded = r.uploaded ?? null;
       changes = r.changes ?? null;
+      exposed = r.exposed ?? 0;
+      workError = r.work?.error ?? '';
+      if (d.work) void work.refresh(d.id);
       problems = [];
       preview = null;
       confirmCompat = false;
@@ -124,6 +143,8 @@
       loadCleanup();
     } else {
       problems = r.problems ?? [];
+      stale = r.stale ?? null;
+      if (stale?.kind === 'work') void work.refresh(d.id);
     }
   }
 
@@ -158,12 +179,32 @@
   <button onclick={check} disabled={app.busy}>검사</button>
   <button
     class="primary big"
-    onclick={publish}
+    onclick={() => publish()}
     disabled={app.busy || problems.length > 0 || d.servers.length === 0 || (compat.length > 0 && !confirmCompat)}
   >
     {publishing ? '게시하는 중…' : '게시'}
   </button>
 </div>
+
+{#if stale}
+  <div class="note warn gap row">
+    <span class="grow">
+      {#if stale.kind === 'work'}
+        다른 PC에서 저장한 더 새 작업이 있어서 게시하지 않았어요. 위에서 먼저 받은 뒤 게시하세요.
+      {:else}
+        다른 PC에서 {stale.at ? `${when(stale.at)}에 ` : ''}게시한 더 새 배포가 있어서 게시하지 않았어요. 이대로 게시하면 그때 바꾼 서버·모드가 예전 것으로 돌아가요. 그 PC에서 작업 저장소에 저장한 뒤 여기서 받으세요.
+      {/if}
+    </span>
+    <button class="ghost danger" onclick={() => publish(true)} disabled={app.busy}>그래도 게시</button>
+  </div>
+{/if}
+{#if exposed > 0}
+  <div class="note warn gap row">
+    <span class="grow">비공개로 둔 파일 {exposed}개가 예전에 게시할 때 공개 저장소에 올라가 아직 남아 있어요. 서버에 새 배포를 적용한 뒤 지우세요.</span>
+    <button class="danger" onclick={purge} disabled={app.busy}>공개 저장소에서 지우기</button>
+  </div>
+{/if}
+{#if workError}<div class="note warn gap">게시는 됐지만 작업 저장소에는 저장하지 못했어요. {workError}</div>{/if}
 
 {#if checked && problems.length > 0}
   <div class="section-title">고칠 것</div>

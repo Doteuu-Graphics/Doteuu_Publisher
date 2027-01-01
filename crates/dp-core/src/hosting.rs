@@ -529,8 +529,23 @@ pub(crate) mod tests {
         pub private: bool,
     }
 
+    /// The fake GitHub for trying the screens by hand, with two `dp-dev`s as two PCs:
+    /// `cargo test -p dp-core --lib fake_github_to_look_at -- --ignored`, then
+    /// `DP_DEV_GITHUB=http://127.0.0.1:25599 DP_DATA_DIR=<empty folder> DP_DEV_PORT=… dp-dev`; the token is `tok-1`
+    #[test]
+    #[ignore]
+    fn fake_github_to_look_at() {
+        let fake = Arc::new(Mutex::new(Fake { created: true, ..Fake::default() }));
+        println!("{}", serve_at("127.0.0.1:25599", fake, "tok-1"));
+        std::thread::sleep(std::time::Duration::from_secs(1800));
+    }
+
     pub fn serve(state: Arc<Mutex<Fake>>, token: &'static str) -> String {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        serve_at("127.0.0.1:0", state, token)
+    }
+
+    fn serve_at(at: &str, state: Arc<Mutex<Fake>>, token: &'static str) -> String {
+        let server = tiny_http::Server::http(at).unwrap();
         let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
         std::thread::spawn(move || {
             for mut req in server.incoming_requests() {
@@ -586,6 +601,9 @@ pub(crate) mod tests {
                     list.push(json!({ "owner": { "login": "o" }, "name": "r", "full_name": "o/r", "description": "Dot Publisher distribution — x", "private": false, "permissions": { "push": true }, "default_branch": "main", "has_pages": s.pages }));
                 }
                 list.push(json!({ "owner": { "login": "o" }, "name": "readonly", "full_name": "o/readonly", "permissions": { "push": false } }));
+                if s.work.is_some() {
+                    list.push(json!({ "owner": { "login": "o" }, "name": "w", "full_name": "o/w", "description": "Dot Publisher work — x", "private": true, "permissions": { "push": true }, "default_branch": "main" }));
+                }
                 (200, json!(list))
             }
             ("POST", "/user/repos") => {

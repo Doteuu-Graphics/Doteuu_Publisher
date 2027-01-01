@@ -111,7 +111,14 @@ impl Local {
     fn read(&self) -> Result<Vec<u8>> {
         match &self.source {
             Source::Bytes(b) => Ok(b.clone()),
-            Source::File(p) => std::fs::read(p).map_err(io("read", p)),
+            Source::File(p) => {
+                let b = std::fs::read(p).map_err(io("read", p))?;
+                // what is saved must be what its name and the listing say
+                if sha(&b) != self.entry.sha256 {
+                    return Err(invalid("저장하는 동안 파일이 바뀌었어요. 다시 저장하세요."));
+                }
+                Ok(b)
+            }
         }
     }
 }

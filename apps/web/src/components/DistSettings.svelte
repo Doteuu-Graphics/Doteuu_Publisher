@@ -4,6 +4,7 @@
   import { call, type Dist, type Storage } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { github } from '../lib/github.svelte';
+  import WorkSettings from './WorkSettings.svelte';
 
   const d = $derived(app.dist!);
 
@@ -141,6 +142,8 @@
     </div>
   </div>
 </details>
+
+<WorkSettings />
 
 <div class="section-title">프로젝트 지우기</div>
 <div class="group">

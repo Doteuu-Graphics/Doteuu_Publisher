@@ -119,6 +119,8 @@ export interface Item {
   source: ItemSource;
   placements: Placement[];
   notes?: string[];
+  /** 공개 저장소에 올리지 않음: 작업 저장소에만 두고 서버 엔진이 토큰으로 받는다 */
+  private?: boolean;
 }
 export interface Project {
   format: string;
@@ -276,6 +278,8 @@ export interface Dist {
   description?: string;
   servers: string[];
   storage?: Storage;
+  /** 비공개 작업 저장소 */
+  work?: { owner: string; repo: string; branch: string };
   publishDir: string;
 }
 export interface DistSummary {

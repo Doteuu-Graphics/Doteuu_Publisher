@@ -167,6 +167,8 @@ export interface Project {
   /** 플레이어 options.txt에 합칠 키 (Core C-5) */
   commandAliases?: { alias: string; command: string }[];
   gameOptions?: { key: string; value: string; enforce: boolean }[];
+  /** 게임에 줄 메모리, MiB (Core C-10) */
+  memory?: { minimumMb?: number; recommendedMb?: number };
   icon?: ImageSource;
   banners?: ImageSource[];
   slideSeconds?: number;

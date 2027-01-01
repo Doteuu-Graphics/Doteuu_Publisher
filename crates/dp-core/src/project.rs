@@ -62,6 +62,9 @@ pub struct Project {
     /// Game option keys merged into the players' options.txt (Core C-5)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_options: Vec<GameOption>,
+    /// Memory the game should get (Core C-10); the launcher sets or warns about it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<GameMemory>,
     /// Server icon shown in the launcher (Core C-7)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ImageSource>,
@@ -94,6 +97,34 @@ pub struct CommandAlias {
 pub enum ImageSource {
     File { path: String },
     Link { url: String },
+}
+
+/// Memory for the game in MiB, as the client manifest has it (MANIFEST_V1 §6.7)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_mb: Option<u32>,
+}
+
+impl GameMemory {
+    fn validate(&self) -> Result<()> {
+        let values = [self.minimum_mb, self.recommended_mb];
+        if values.iter().all(Option::is_none) {
+            return Err(invalid("게임 메모리: 최소나 권장 가운데 하나는 정해 주세요."));
+        }
+        if values.iter().flatten().any(|mb| !(1024..=65536).contains(mb)) {
+            return Err(invalid("게임 메모리는 1GB에서 64GB 사이로 정해 주세요."));
+        }
+        if let (Some(min), Some(rec)) = (self.minimum_mb, self.recommended_mb)
+            && min > rec
+        {
+            return Err(invalid("게임 메모리: 최소가 권장보다 많아요."));
+        }
+        Ok(())
+    }
 }
 
 fn default_publish_dir() -> String {
@@ -460,6 +491,7 @@ impl Project {
             allow_ip_address: false,
             no_server_list: false,
             game_options: Vec::new(),
+            memory: None,
             without_essentials: Vec::new(),
             command_aliases: Vec::new(),
             icon: None,
@@ -472,6 +504,9 @@ impl Project {
 
     /// Structural rules the editor must keep (manifest rules are in `check`)
     pub fn validate(&self) -> Result<()> {
+        if let Some(m) = &self.memory {
+            m.validate()?;
+        }
         if self.game_options.len() > 200 {
             return Err(invalid("at most 200 game options"));
         }

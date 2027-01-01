@@ -548,6 +548,12 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         }
         client.insert("options".into(), Value::Object(options));
     }
+    // memory for the game (Core C-10); Java clients only
+    if let Some(memory) = &project.memory
+        && client["minecraft"]["edition"] == "java"
+    {
+        client.insert("memory".into(), json!(memory));
+    }
     // the server in the players' multiplayer list (Core C-4); Java clients only
     if !project.no_server_list && client["minecraft"]["edition"] == "java" && !project.address.host.trim().is_empty() {
         let address = match project.address.port {
@@ -1049,7 +1055,7 @@ pub fn preview_dist(store: &crate::store::Store, dist: &Dist) -> Result<Vec<crat
     for (p, dir) in dist_servers(store, dist)? {
         let Ok(built) = build(&p, &dir, &created) else { continue };
         let mut s = ServerSnap { name: p.name.clone(), sides: Default::default() };
-        s.sides.insert(diff::CLIENT.into(), Side { name: "클라이언트".into(), files: Some(diff::files_of(&built.client)) });
+        s.sides.insert(diff::CLIENT.into(), Side { name: "클라이언트".into(), files: Some(diff::client_of(&built.client)) });
         let single = p.targets.len() == 1 && p.targets[0].role == Role::Single;
         for (target, manifest) in &built.servers {
             let (id, name) = if single {
@@ -1252,6 +1258,8 @@ mod tests {
         assert_eq!(files.len(), 3);
         assert_eq!(client["managedDirectories"], json!(["mods"]));
         assert_eq!(client["options"], json!({ "enforce": { "lang": "ko_kr" }, "initial": { "renderDistance": "12" } }));
+        // nothing about memory until the admin sets it (Core C-10)
+        assert!(client.get("memory").is_none());
         let mut bad = p.clone();
         bad.game_options.push(crate::project::GameOption { key: "a:b".into(), value: "1".into(), enforce: false });
         assert!(bad.validate().is_err());
@@ -1269,6 +1277,27 @@ mod tests {
         assert_eq!(again.objects_written, 0);
         let dist2: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
         assert_eq!(dist2["servers"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn publishes_the_game_memory() {
+        use crate::project::GameMemory;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = with_items(tmp.path());
+        p.memory = Some(GameMemory { minimum_mb: Some(6144), recommended_mb: Some(8192) });
+        let Ok(r) = publish(&p, tmp.path()) else { panic!("publish failed") };
+        let client: Value = serde_json::from_slice(&std::fs::read(tmp.path().join("publish").join(&r.client_manifest)).unwrap()).unwrap();
+        assert_eq!(client["memory"], json!({ "minimumMb": 6144, "recommendedMb": 8192 }));
+        p.memory = Some(GameMemory { minimum_mb: None, recommended_mb: Some(8192) });
+        assert!(p.validate().is_ok());
+        for bad in [
+            GameMemory { minimum_mb: None, recommended_mb: None },
+            GameMemory { minimum_mb: Some(8192), recommended_mb: Some(4096) },
+            GameMemory { minimum_mb: Some(8), recommended_mb: None },
+        ] {
+            p.memory = Some(bad);
+            assert!(p.validate().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

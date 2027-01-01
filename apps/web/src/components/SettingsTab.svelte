@@ -34,6 +34,22 @@
       if (d.gameOptions!.length === 0) d.gameOptions = undefined;
     });
   }
+
+  /** 게임 메모리 (GB로 보이고 MiB로 저장) */
+  const MEMORY_GB = [2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 32];
+  const gbList = (mb?: number) => (mb && !MEMORY_GB.includes(mb / 1024) ? [...MEMORY_GB, mb / 1024].sort((a, b) => a - b) : MEMORY_GB);
+  /** 런처가 이만큼을 게임에 줘도 되는 가장 작은 PC (런처의 memory.rs와 같은 규칙: 절반 또는 6GB를 남김) */
+  const pcFor = (gb: number) => [4, 8, 12, 16, 24, 32, 48, 64, 128].find((pc) => gb <= Math.max(pc / 2, pc - 6)) ?? 128;
+  const memoryGoal = $derived((p.memory?.recommendedMb ?? p.memory?.minimumMb ?? 0) / 1024);
+
+  function setMemory(which: 'minimumMb' | 'recommendedMb', gb: string) {
+    edit((d) => {
+      const m = { ...d.memory, [which]: gb ? Number(gb) * 1024 : undefined };
+      // 최소가 권장을 넘으면 방금 고른 쪽에 맞춤
+      if (m.minimumMb && m.recommendedMb && m.minimumMb > m.recommendedMb) m.minimumMb = m.recommendedMb = m[which];
+      d.memory = m.minimumMb || m.recommendedMb ? m : undefined;
+    });
+  }
   let newGroup = $state('');
 
   const kind = $derived(
@@ -98,6 +114,24 @@
       <span>IP 주소가 공개돼요. 도메인을 권해요 — 그래도 이 IP를 쓸게요</span>
     </label>
   </div>
+{/if}
+
+<div class="section-title">게임 메모리 <span class="muted small">런처가 이 서버를 켤 때 맞춰요 (자바)</span></div>
+<div class="group">
+  {#each [['minimumMb', '최소', '이보다 적으면 플레이를 누를 때 알려 줘요'], ['recommendedMb', '권장', '플레이어가 따로 정하지 않았으면 이만큼 줘요']] as const as [key, title, desc] (key)}
+    <div class="item-row">
+      <div class="text"><span class="title">{title}</span><span class="desc">{desc}</span></div>
+      <select aria-label="{title} 메모리" value={p.memory?.[key] ? String(p.memory[key]! / 1024) : ''} onchange={(e) => setMemory(key, e.currentTarget.value)}>
+        <option value="">정하지 않음</option>
+        {#each gbList(p.memory?.[key]) as gb (gb)}<option value={String(gb)}>{gb}GB</option>{/each}
+      </select>
+    </div>
+  {/each}
+</div>
+{#if memoryGoal}
+  <div class="muted small gap">램이 {pcFor(memoryGoal)}GB 이상인 PC는 {memoryGoal}GB로 저절로 맞춰져요. 그보다 적은 PC에서는 플레이를 누르면 먼저 알려 줘요.</div>
+{:else if p.modpack}
+  <div class="muted small gap">모드팩 서버는 보통 8GB 이상을 줘요.</div>
 {/if}
 
 <div class="section-title">게임 옵션 <span class="muted small">플레이어의 options.txt에 합쳐요 (자바)</span></div>

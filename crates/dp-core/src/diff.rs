@@ -59,6 +59,22 @@ pub fn files_of(manifest: &Value) -> BTreeMap<String, FileInfo> {
     out
 }
 
+/// The client's files, and its game memory as one more line: changing only that is a change too
+pub fn client_of(manifest: &Value) -> BTreeMap<String, FileInfo> {
+    let mut out = files_of(manifest);
+    let gb = |key: &str, word: &str| {
+        let mb = manifest["memory"][key].as_u64()?;
+        Some(format!("{word} {}GB", (mb as f64 / 1024. * 10.).round() / 10.))
+    };
+    let parts: Vec<String> = [gb("minimumMb", "최소"), gb("recommendedMb", "권장")].into_iter().flatten().collect();
+    if !parts.is_empty() {
+        let text = parts.join("·");
+        // `:` cannot be in a manifest path, so this never meets a file
+        out.insert(":memory".into(), FileInfo { hash: text.clone(), name: Some("게임 메모리".into()), version: Some(text), project: None });
+    }
+    out
+}
+
 /// A manifest next to `distribution.json` (only plain names: `client-….json`)
 fn read_local(out: &Path, reference: &Value) -> Option<Value> {
     let url = reference["url"].as_str()?;
@@ -90,7 +106,7 @@ pub fn snapshot(out: &Path) -> Snapshot {
         if let Some(channel) = default_channel(server) {
             s.sides.insert(
                 CLIENT.into(),
-                Side { name: "클라이언트".into(), files: read_local(out, &channel["manifest"]).map(|m| files_of(&m)) },
+                Side { name: "클라이언트".into(), files: read_local(out, &channel["manifest"]).map(|m| client_of(&m)) },
             );
             if channel["serverManifest"].is_object() {
                 s.sides.insert(
@@ -317,6 +333,21 @@ mod tests {
         assert!(has("removed", "Old", Some("1"), None));
         assert!(has("updated", "options.txt", Some("1"), Some("2")));
         assert_eq!(d[0].changes.len(), 4);
+    }
+
+    #[test]
+    fn tells_a_change_of_the_game_memory() {
+        let with = |memory: Value| {
+            let side = Side { name: "클라이언트".into(), files: Some(client_of(&json!({ "files": [], "memory": memory }))) };
+            Snapshot::from([("lobby".to_owned(), ServerSnap { name: "로비".into(), sides: BTreeMap::from([(CLIENT.to_owned(), side)]) })])
+        };
+        let (none, six, eight) = (with(Value::Null), with(json!({ "minimumMb": 6144 })), with(json!({ "minimumMb": 6144, "recommendedMb": 8192 })));
+        assert_eq!(diff(&none, &none)[0].status, "same");
+        let added = diff(&none, &six);
+        assert_eq!((added[0].changes[0].kind, added[0].changes[0].name.as_str()), ("added", "게임 메모리"));
+        let changed = diff(&six, &eight);
+        assert_eq!(changed[0].changes[0].from.as_deref(), Some("최소 6GB"));
+        assert_eq!(changed[0].changes[0].to.as_deref(), Some("최소 6GB·권장 8GB"));
     }
 
     #[test]

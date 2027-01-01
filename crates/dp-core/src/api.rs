@@ -517,6 +517,11 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
     if let Some(at) = old {
         // keep how it was: optional group on the client, sync policy
         let before = project.items.remove(at);
+        // a place it was taken out of stays empty: only a mod that fits nowhere it was goes by its file
+        let was = |t: &str| before.placements.iter().any(|o| o.target == t);
+        if placements.iter().any(|pl| was(&pl.target)) {
+            placements.retain(|pl| was(&pl.target));
+        }
         for pl in &mut placements {
             if let Some(o) = before.placements.iter().find(|o| o.target == pl.target) {
                 pl.group = o.group.clone();
@@ -2624,6 +2629,23 @@ mod tests {
         assert_eq!(sodium["source"]["modId"], "fabric:sodium");
         assert_eq!(sodium["placements"][0]["path"], "mods/sodium-0.6.2.jar");
         assert!(!files.join("sodium-0.6.1.jar").exists() && files.join("sodium-0.6.2.jar").is_file());
+        // taken out of the client by hand: the next version stays on the server only
+        let both = |v: &str| jar(&[("fabric.mod.json", &format!(r#"{{"id":"phone","name":"Phone","version":"{v}","environment":"*"}}"#))]);
+        call(&ctx, "projects.create", json!({
+            "distId": "dot", "id": "one", "name": "하나", "minecraft": "1.21.1",
+            "loader": { "type": "fabric", "version": "0.19.5" }, "address": { "host": "play.example.com" },
+            "layout": { "kind": "single", "software": { "name": "fabric", "version": "1.21.1" } }
+        }))
+        .unwrap();
+        let put = |v: &str| call(&ctx, "items.addJar", json!({ "projectId": "one", "fileName": format!("phone-{v}.jar"), "base64": b64(both(v)) })).unwrap();
+        let first = put("0.1.0");
+        assert_eq!(first["targets"].as_array().unwrap().len(), 2);
+        let mut p = ctx.store.load("one").unwrap();
+        p.items[0].placements.retain(|pl| pl.target != CLIENT);
+        ctx.store.save(&p).unwrap();
+        let next = put("0.2.0");
+        assert_eq!(next["targets"].as_array().unwrap().len(), 1);
+        assert_ne!(next["targets"][0], CLIENT);
         // removing the item removes the copy
         let id = sodium["id"].as_str().unwrap().to_owned();
         call(&ctx, "items.remove", json!({ "projectId": "net", "itemId": id })).unwrap();

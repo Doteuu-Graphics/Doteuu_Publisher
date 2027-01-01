@@ -331,7 +331,7 @@
 {/if}
 
 {#if result}
-  <div class="section-title">게시한 서버 <span class="muted">{result.updatedAt}</span></div>
+  <div class="section-title">게시한 서버 <span class="muted">{when(result.updatedAt)}</span></div>
   <div class="group">
     {#each result.servers as s (s.id)}
       <div class="item-row slim" title={s.clientManifest}>
@@ -360,7 +360,7 @@
     {#each history as h, i (h.at)}
       <div class="item-row slim hist" role="button" tabindex="0" onclick={() => (openHistory = openHistory === i ? null : i)} onkeydown={(e) => e.key === 'Enter' && (openHistory = openHistory === i ? null : i)}>
         <div class="text">
-          <span class="title">{h.at.replace('T', ' ').slice(0, 16)}</span>
+          <span class="title">{when(h.at)}</span>
           <span class="desc">
             {[h.summary.updated && `버전 변경 ${h.summary.updated}`, h.summary.added && `추가 ${h.summary.added}`, h.summary.removed && `제거 ${h.summary.removed}`].filter(Boolean).join(' · ') || (h.servers.some((s) => s.status === 'new') ? '처음 게시' : '바뀐 파일 없음')}
           </span>

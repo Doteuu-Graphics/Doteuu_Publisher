@@ -896,12 +896,17 @@ pub fn patch_jar(jar: &[u8], replace: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     Ok(buf.into_inner())
 }
 
+/// The game keeps all texts in one map and goes through the namespaces in the order of a Java
+/// `HashMap`. The hash of this name ends in 16 one bits, so its bucket is the last one.
+const LAST_NAMESPACE: &str = "dot_lang_claz";
+
 /// Assets-only Fabric mod carrying every client translation (`assets/<ns>/lang/ko_kr.json`).
 ///
 /// Mods' language files are read in the order of the mods' ids and the last one wins, but one file
 /// that does not parse ends its whole namespace. So the texts go in twice: first in line (they stay
 /// when a mod's own Korean file is broken) and, as a mod inside this one, last in line (they win over
-/// the Korean a mod brings itself).
+/// the Korean a mod brings itself). The last one also has all of them in [`LAST_NAMESPACE`], for the
+/// namespaces a broken file ends before its turn comes.
 pub fn language_pack(project: &Project, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     const LAST: &str = "META-INF/jars/last.jar";
     let name = format!("{} 한국어 팩", project.name);
@@ -921,9 +926,18 @@ pub fn language_pack(project: &Project, files: &[(String, Vec<u8>)]) -> Result<V
         list.extend(files.iter().cloned());
         patch_jar(&empty_zip()?, &list)
     };
+    let mut all = Map::new();
+    for (_, bytes) in files {
+        if let Ok(Value::Object(texts)) = serde_json::from_slice(bytes) {
+            all.extend(texts);
+        }
+    }
     let last = pack(
         serde_json::json!({ "id": "zz-dot-lang-ko-kr", "custom": { "modmenu": { "parent": "a-dot-lang-ko-kr", "badges": ["library"] } } }),
-        None,
+        Some((
+            format!("assets/{LAST_NAMESPACE}/lang/{LANG}.json"),
+            serde_json::to_vec_pretty(&all).expect("json"),
+        )),
     )?;
     pack(
         serde_json::json!({ "id": "a-dot-lang-ko-kr", "jars": [{ "file": LAST }] }),
@@ -1592,6 +1606,12 @@ mod tests {
         for j in [&jar, &last] {
             assert_eq!(read_entry(j, &file.0).unwrap().as_bytes(), file.1);
         }
+        // a broken file of some mod ends its namespace: all texts are in the namespace read last, too
+        let all: Value =
+            serde_json::from_str(&read_entry(&last, &format!("assets/{LAST_NAMESPACE}/lang/ko_kr.json")).unwrap()).unwrap();
+        assert_eq!(all, serde_json::json!({ "k": "값" }));
+        let hash = LAST_NAMESPACE.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+        assert_eq!((hash ^ (hash >> 16)) & 0xffff, 0xffff);
     }
 
     #[test]

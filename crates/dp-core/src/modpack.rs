@@ -744,7 +744,7 @@ pub fn own_projects(project: &Project, target: &str) -> Vec<String> {
         .filter(|i| i.placements.iter().any(|p| p.target == target))
         .filter_map(|i| match &i.source {
             ItemSource::Modrinth { project_id, .. } => Some(project_id.clone()),
-            ItemSource::Local { .. } => None,
+            ItemSource::Local { .. } | ItemSource::Dot { .. } => None,
         })
         .collect()
 }

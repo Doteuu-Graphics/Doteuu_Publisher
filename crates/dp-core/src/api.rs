@@ -1601,6 +1601,45 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 "optional": out.optional, "conflicts": out.conflicts,
             }))
         }
+        "dotmods.list" => {
+            let q: ById = params(p)?;
+            let project = store.load(&q.project_id)?;
+            let index = crate::dotmods::fetch()?;
+            let list: Vec<Value> = index
+                .mods
+                .iter()
+                .map(|m| {
+                    let fits = m.newest(&project.minecraft);
+                    let targets: Vec<String> = match fits {
+                        Some(v) => crate::dotmods::placements(&project, m, v)?.into_iter().map(|p| p.target).collect(),
+                        None => Vec::new(),
+                    };
+                    let games: std::collections::BTreeSet<&String> = m.versions.iter().flat_map(|v| &v.game_versions).collect();
+                    Ok(json!({
+                        "id": m.id, "title": m.title(), "name": m.name, "summary": m.summary, "license": m.license,
+                        "version": fits.map(|v| v.version.clone()), "targets": targets, "gameVersions": games,
+                        "here": crate::dotmods::item(&project, &m.id).is_some(),
+                    }))
+                })
+                .collect::<Result<_>>()?;
+            Ok(json!({ "mods": list, "page": crate::dotmods::PAGE }))
+        }
+        "items.addDot" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                id: String,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            if crate::dotmods::item(&project, &q.id).is_some() {
+                return Err(invalid("이미 들어 있어요."));
+            }
+            let out = put_dot(ctx, &mut project, &crate::dotmods::fetch()?, &q.id)?;
+            store.save(&project)?;
+            Ok(json!({ "project": project, "added": out.added, "skipped": out.skipped }))
+        }
         "items.setVersion" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -1693,10 +1732,24 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             }
             let q: Q = params(p)?;
             let mut project = store.load(&q.project_id)?;
-            let ids: Vec<String> = q.updates.iter().map(|u| u.version_id.clone()).collect();
-            let versions = ctx.modrinth.versions_by_id(&ids)?;
+            // a Dot mod changes everywhere at once: its parts on both sides belong together
+            let dot: std::collections::BTreeSet<String> = (project.items.iter())
+                .filter(|i| q.updates.iter().any(|u| u.item_id == i.id))
+                .filter_map(|i| match &i.source {
+                    ItemSource::Dot { mod_id, .. } => Some(mod_id.clone()),
+                    _ => None,
+                })
+                .collect();
+            let ids: Vec<String> = q.updates.iter().filter(|u| !u.item_id.starts_with("dot:")).map(|u| u.version_id.clone()).collect();
+            let versions = if ids.is_empty() { Vec::new() } else { ctx.modrinth.versions_by_id(&ids)? };
             let mut added = Vec::new();
             let mut conflicts = Vec::new();
+            if !dot.is_empty() {
+                let index = crate::dotmods::fetch()?;
+                for id in &dot {
+                    added.extend(put_dot(ctx, &mut project, &index, id)?.added.into_iter().filter(|a| a["dependency"] == true));
+                }
+            }
             for u in &q.updates {
                 let Some(v) = versions.iter().find(|v| v.id == u.version_id) else { continue };
                 let out = set_version(ctx, &mut project, &u.item_id, &u.target, v)?;
@@ -1857,7 +1910,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             for item in &project.items {
                 // Modrinth jars, and jars the admin put in themselves (files/jars/, no known license)
                 let (license, own_version) = match &item.source {
-                    ItemSource::Modrinth { license, .. } => (license.clone(), None),
+                    ItemSource::Modrinth { license, .. } | ItemSource::Dot { license, .. } => (license.clone(), None),
                     ItemSource::Local { path, version, .. } if path.starts_with("jars/") && path.to_ascii_lowercase().ends_with(".jar") => {
                         (None, Some(version.clone().unwrap_or_default()))
                     }
@@ -1914,7 +1967,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let jar = crate::l10n::item_jar(&dir, item, placement)?;
             let info = crate::l10n::scan(&jar)?;
             let license = match &item.source {
-                ItemSource::Modrinth { license, .. } => license.clone(),
+                ItemSource::Modrinth { license, .. } | ItemSource::Dot { license, .. } => license.clone(),
                 ItemSource::Local { .. } => None,
             };
             Ok(json!({
@@ -2138,6 +2191,30 @@ fn add_modrinth(ctx: &Ctx, project: &mut Project, root: &str, root_version: Opti
     Ok(out)
 }
 
+/// Adds or updates a Dot mod, with the Modrinth mods it needs
+fn put_dot(ctx: &Ctx, project: &mut Project, index: &crate::dotmods::Index, id: &str) -> Result<Added> {
+    let mut out = Added::default();
+    let needs = crate::dotmods::put(project, index, id)?;
+    let name = crate::dotmods::item(project, id).map(|i| i.name.clone()).unwrap_or_default();
+    out.added.push(json!({ "name": name, "notes": [], "dependency": false }));
+    for dep in needs {
+        if project.items.iter().any(|i| i.id == format!("modrinth:{dep}")) || project.modpack.as_ref().is_some_and(|m| m.has(&dep)) {
+            continue;
+        }
+        match add_modrinth(ctx, project, &dep, None, true) {
+            Ok(more) => {
+                out.added.extend(more.added.into_iter().map(|mut a| {
+                    a["dependency"] = json!(true);
+                    a
+                }));
+                out.skipped.extend(more.skipped);
+            }
+            Err(e) => out.skipped.push(json!({ "name": dep, "reason": e.to_string() })),
+        }
+    }
+    Ok(out)
+}
+
 /// Puts version `v` on one destination of an item, then adds the required dependencies the new
 /// version brings and reports conflicts it has with the project
 fn set_version(ctx: &Ctx, project: &mut Project, item_id: &str, target: &str, v: &modrinth::Version) -> Result<Added> {
@@ -2280,6 +2357,14 @@ fn check_updates(ctx: &Ctx, project: &Project) -> Result<Vec<Value>> {
             out.push(json!({
                 "itemId": item.id, "name": item.name, "target": pl.target,
                 "from": file.version_number, "to": { "id": v.id, "versionNumber": v.version_number, "versionType": v.version_type, "datePublished": v.date_published },
+            }));
+        }
+    }
+    if project.items.iter().any(|i| matches!(i.source, ItemSource::Dot { .. })) {
+        for (item, pl, from, v) in crate::dotmods::updates(project, &crate::dotmods::fetch()?) {
+            out.push(json!({
+                "itemId": item.id, "name": item.name, "target": pl.target, "from": from,
+                "to": { "id": v.version, "versionNumber": v.version, "versionType": "release" },
             }));
         }
     }

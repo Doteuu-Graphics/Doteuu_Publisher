@@ -20,6 +20,7 @@ pub mod compat;
 pub mod configs;
 pub mod diff;
 pub mod dist;
+pub mod dotmods;
 pub mod error;
 pub mod essentials;
 pub mod export;

@@ -172,7 +172,7 @@ pub fn check(project: &Project) -> Vec<Issue> {
         let pack = matches!(&item.source, ItemSource::Modrinth { project_type, .. } if project_type == "resourcepack" || project_type == "shader");
         let own_id = match &item.source {
             ItemSource::Modrinth { project_id, .. } => Some(project_id.as_str()),
-            ItemSource::Local { .. } => None,
+            ItemSource::Local { .. } | ItemSource::Dot { .. } => None,
         };
         for pl in &item.placements {
             let issue = |level, message: String, other: Option<String>, fix: Option<Fix>| Issue {

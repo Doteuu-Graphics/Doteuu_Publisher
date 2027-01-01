@@ -242,7 +242,7 @@ pub struct Group {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
-    /// Unique in the project (`modrinth:<projectId>` or `local:<path>`)
+    /// Unique in the project (`modrinth:<projectId>`, `local:<path>` or `dot:<id>`)
     pub id: String,
     pub name: String,
     pub source: ItemSource,
@@ -282,6 +282,13 @@ pub enum ItemSource {
         /// file name is a new version of it (`origin.projectId`)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mod_id: Option<String>,
+    },
+    /// An official Dot mod or plugin (crate::dotmods)
+    #[serde(rename_all = "camelCase")]
+    Dot {
+        mod_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        license: Option<String>,
     },
 }
 
@@ -563,7 +570,7 @@ impl Project {
                         return Err(invalid(format!("{}: unknown group {g}", item.name)));
                     }
                 }
-                if matches!(item.source, ItemSource::Modrinth { .. }) && p.file.is_none() {
+                if matches!(item.source, ItemSource::Modrinth { .. } | ItemSource::Dot { .. }) && p.file.is_none() {
                     return Err(invalid(format!("{}: no version chosen for {}", item.name, p.target)));
                 }
             }

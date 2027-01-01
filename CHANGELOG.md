@@ -1,5 +1,9 @@
 # 변경 기록
 
+## 다음 판
+
+- **도트 모드**: Doteuu가 만든 모드·플러그인을 모드·플러그인 탭의 "도트 모드"에서 바로 넣어요. 플레이어와 서버에 맞는 파일(Fabric·NeoForge·Paper·Velocity)을 알아서 나눠 넣고, 필요한 모드도 함께 넣고, 새 판이 나오면 알려 줘요. 첫 번째는 **도트 챗**이에요. 파일은 복사하지 않고 공개 저장소의 원래 주소와 해시로 게시해요.
+
 ## 1.3.0
 
 - **내 필수 모드**: 어느 서버에나 늘 넣는 모드를 목록으로 두고 모드·플러그인 탭에서 한 번에 넣어요. 빠진 채로 게시하려고 하면 먼저 물어봐요. 목록은 모든 서버가 함께 쓰고, 서버마다 뺄 수도 있어요. 처음에는 caramelChat, AppleSkin, Not Enough Animations, 3D Skin Layers, Mouse Tweaks, Chat Heads, BetterF3, Chat Animation이 들어 있어요.

@@ -1095,7 +1095,7 @@ pub fn save(project: &Project, project_dir: &Path, item_id: &str, target: &str, 
         Mode::Patch => {
             check_path(&unit.out).map_err(invalid)?;
             let license = match &item.source {
-                ItemSource::Modrinth { license, .. } => license.as_deref(),
+                ItemSource::Modrinth { license, .. } | ItemSource::Dot { license, .. } => license.as_deref(),
                 ItemSource::Local { .. } => None,
             };
             if !license_allows_patch(license) && !unit.permission {

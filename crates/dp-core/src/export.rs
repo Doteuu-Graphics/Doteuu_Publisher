@@ -300,6 +300,24 @@ fn entry(
             }
             m.insert("meta".into(), json!({ "name": display, "version": truncate(&f.version_number, 64), "url": format!("https://modrinth.com/{page}/{slug}") }));
         }
+        ItemSource::Dot { mod_id, .. } => {
+            let f = p.file.as_ref().ok_or_else(|| invalid("no version chosen"))?;
+            m.insert("size".into(), json!(f.size));
+            m.insert("hashes".into(), json!({ "sha512": f.sha512 }));
+            m.insert("sources".into(), json!([{ "url": f.url }]));
+            m.insert("origin".into(), json!({ "provider": "url", "projectId": format!("dot:{mod_id}"), "versionId": f.version_number }));
+            let mut display = truncate(name, 100);
+            if let Some(bytes) = patched {
+                let sha = sha256_hex(bytes);
+                m.insert("size".into(), json!(bytes.len()));
+                m.insert("hashes".into(), json!({ "sha256": sha }));
+                m.insert("sources".into(), json!([{ "url": object_url(&sha) }]));
+                m.insert("x-dot-patch".into(), json!({ "language": crate::l10n::LANG, "base": { "url": f.url, "size": f.size, "sha512": f.sha512 } }));
+                object = Some((sha, bytes.clone()));
+                display = truncate(&format!("{name} (한국어)"), 100);
+            }
+            m.insert("meta".into(), json!({ "name": display, "version": truncate(&f.version_number, 64), "url": crate::dotmods::PAGE }));
+        }
         ItemSource::Local { path, version, mod_id } => {
             check_path(path).map_err(invalid)?;
             let src = project_dir.join(FILES_DIR).join(path);

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { call, CLIENT, formatSize, modLoaderOf, openUrl, targetName, type Item, type Project, type VersionChoice } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import DotMods from './DotMods.svelte';
   import EssentialsPanel from './EssentialsPanel.svelte';
   import ModpackPanel from './ModpackPanel.svelte';
   import ModpackPicker from './ModpackPicker.svelte';
@@ -11,6 +12,7 @@
 
   let browsing = $state(false);
   let recommending = $state(false);
+  let official = $state(false);
   // ---- 모드팩 ----
   let packing = $state(false);
   // 모드팩은 같은 로더의 모드 서버에만 넣는다
@@ -198,7 +200,8 @@
     else box.checked = !want;
   }
   const isOwnJar = (i: Item) => i.source.provider === 'local' && i.source.path.startsWith('jars/');
-  const listed = $derived(p.items.filter((i) => i.source.provider === 'modrinth' || isOwnJar(i)));
+  const isDot = (i: Item) => i.source.provider === 'dot';
+  const listed = $derived(p.items.filter((i) => i.source.provider !== 'local' || isOwnJar(i)));
 
   // ---- 내 파일 넣기: 직접 받은 모드·플러그인 jar ----
   let picker = $state<HTMLInputElement | null>(null);
@@ -258,7 +261,7 @@
   const allTargets = $derived([CLIENT, ...p.targets.map((t) => t.id)]);
   const missingTargets = (item: Item) => allTargets.filter((t) => !item.placements.some((x) => x.target === t));
   const pageUrl = (item: Item) =>
-    item.source.provider === 'modrinth' ? `https://modrinth.com/${item.source.projectType}/${item.source.slug}` : '';
+    item.source.provider === 'modrinth' ? `https://modrinth.com/${item.source.projectType}/${item.source.slug}` : 'https://github.com/Doteuu-Graphics/Dot_Plugins';
   const pickingNew = (item: Item) =>
     picking !== null && picking.item === item.id && !item.placements.some((x) => x.target === picking!.target);
 
@@ -305,6 +308,15 @@
     }}
     onclose={() => (recommending = false)}
   />
+{:else if official}
+  <DotMods
+    ondone={(list) => {
+      official = false;
+      messages = list;
+      check();
+    }}
+    onclose={() => (official = false)}
+  />
 {:else if packing}
   <ModpackPicker
     fixed={p.modpack ? { id: p.modpack.projectId, title: p.modpack.name } : null}
@@ -345,6 +357,7 @@
     onclick={() => picker?.click()}
     disabled={adding || app.busy}>{adding ? '넣는 중…' : '내 파일 넣기'}</button
   >
+  <button title="도트 챗처럼 Doteuu가 직접 만든 모드·플러그인이에요." onclick={() => (official = true)} disabled={app.busy}>도트 모드</button>
   {#if takesPack}<button onclick={() => (recommending = true)} disabled={app.busy}>추천 모드</button>{/if}
   {#if takesPack && !p.modpack}<button onclick={() => (packing = true)} disabled={app.busy}>모드팩 넣기</button>{/if}
   <input bind:this={picker} type="file" accept=".jar" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
@@ -418,6 +431,7 @@
           <span class="desc">{where(item)}</span>
         </div>
         {#if isOwnJar(item)}<span class="chip" title="직접 넣은 파일">내 파일</span>{/if}
+        {#if isDot(item)}<span class="chip" title="Doteuu가 만든 모드">도트 모드</span>{/if}
         {#if item.private}<span class="chip accent" title="공개 저장소에 올리지 않아요">비공개</span>{/if}
         {#if notes.length}<span class="chip warn" title={notes.join('\n')}>주의 {notes.length}</span>{/if}
         {#if updatesOf(item).length}<span class="chip accent" title="업데이트가 있어요">{updatesOf(item)[0].from} → {updatesOf(item)[0].to.versionNumber}</span>{/if}
@@ -433,6 +447,8 @@
               <span class="chip" class:accent={pl.target === CLIENT} title={pl.path}>{targetName(p, pl.target)}</span>
               {#if isOwnJar(item)}
                 <span class="mono muted small" title="놓을 곳">{pl.path}</span>
+              {:else if isDot(item)}
+                <span class="mono muted small" title={pl.path}>{pl.file?.versionNumber} · {formatSize(pl.file?.size ?? 0)}</span>
               {:else}
                 <button class="ghost ver" title="버전 바꾸기" onclick={() => openPicker(item, pl.target)}>
                   {pl.file?.versionNumber} <span class="muted">· {formatSize(pl.file?.size ?? 0)} ▾</span>
@@ -465,13 +481,15 @@
                   공개 저장소에 올리지 않기
                 </label>
               {/if}
+            {:else if isDot(item)}
+              <span class="muted small">새 판은 위의 업데이트 확인으로 바꿔요. 뺀 곳에 다시 넣으려면 모두 빼고 다시 넣으세요.</span>
             {:else}
               {#each missingTargets(item) as t}
                 <button class="ghost" onclick={() => openPicker(item, t)}>+ {targetName(p, t)}</button>
               {/each}
             {/if}
             <span class="grow"></span>
-            {#if !isOwnJar(item)}<button class="ghost" onclick={() => openUrl(pageUrl(item))}>Modrinth</button>{/if}
+            {#if !isOwnJar(item)}<button class="ghost" onclick={() => openUrl(pageUrl(item))}>{isDot(item) ? 'GitHub' : 'Modrinth'}</button>{/if}
             <button class="ghost danger" onclick={() => removeItem(item)}>모두 빼기</button>
           </div>
         </div>

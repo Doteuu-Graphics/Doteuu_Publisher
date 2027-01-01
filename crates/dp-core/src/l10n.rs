@@ -896,23 +896,39 @@ pub fn patch_jar(jar: &[u8], replace: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     Ok(buf.into_inner())
 }
 
-/// Assets-only Fabric mod carrying every client translation (`assets/<ns>/lang/ko_kr.json`)
+/// Assets-only Fabric mod carrying every client translation (`assets/<ns>/lang/ko_kr.json`).
+///
+/// Mods' language files are read in the order of the mods' ids and the last one wins, but one file
+/// that does not parse ends its whole namespace. So the texts go in twice: first in line (they stay
+/// when a mod's own Korean file is broken) and, as a mod inside this one, last in line (they win over
+/// the Korean a mod brings itself).
 pub fn language_pack(project: &Project, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
-    let modjson = serde_json::json!({
-        "schemaVersion": 1,
-        "id": "dot_lang_ko_kr",
-        "version": "1.0.0",
-        "name": format!("{} 한국어 팩", project.name),
-        "description": "Korean translations made with Dot Publisher",
-        "environment": "client",
-        "depends": { "fabricloader": "*" }
-    });
-    let mut all = vec![(
-        "fabric.mod.json".to_owned(),
-        serde_json::to_vec_pretty(&modjson).expect("json"),
-    )];
-    all.extend(files.iter().cloned());
-    patch_jar(&empty_zip()?, &all)
+    const LAST: &str = "META-INF/jars/last.jar";
+    let name = format!("{} 한국어 팩", project.name);
+    let pack = |mut modjson: Value, more: Option<(String, Vec<u8>)>| {
+        let rest = serde_json::json!({
+            "schemaVersion": 1,
+            "version": "1.0.0",
+            "name": name,
+            "description": "Korean translations made with Dot Publisher",
+            "environment": "client",
+            "depends": { "fabricloader": "*" }
+        });
+        let all = modjson.as_object_mut().expect("object");
+        all.extend(rest.as_object().cloned().expect("object"));
+        let mut list = vec![("fabric.mod.json".to_owned(), serde_json::to_vec_pretty(&modjson).expect("json"))];
+        list.extend(more);
+        list.extend(files.iter().cloned());
+        patch_jar(&empty_zip()?, &list)
+    };
+    let last = pack(
+        serde_json::json!({ "id": "zz-dot-lang-ko-kr", "custom": { "modmenu": { "parent": "a-dot-lang-ko-kr", "badges": ["library"] } } }),
+        None,
+    )?;
+    pack(
+        serde_json::json!({ "id": "a-dot-lang-ko-kr", "jars": [{ "file": LAST }] }),
+        Some((LAST.to_owned(), last)),
+    )
 }
 
 fn empty_zip() -> Result<Vec<u8>> {
@@ -1554,6 +1570,28 @@ mod tests {
         assert!(license_allows_patch(Some("MIT")));
         assert!(!license_allows_patch(Some("LicenseRef-All-Rights-Reserved")));
         assert!(!license_allows_patch(None));
+    }
+
+    #[test]
+    fn the_language_pack_is_read_before_and_after_every_mod() {
+        let project = crate::classify::tests::network();
+        let file = ("assets/a/lang/ko_kr.json".to_owned(), r#"{"k":"값"}"#.as_bytes().to_vec());
+        let jar = language_pack(&project, std::slice::from_ref(&file)).unwrap();
+        let id = |jar: &[u8]| {
+            let v: Value = serde_json::from_str(&read_entry(jar, "fabric.mod.json").unwrap()).unwrap();
+            (v["id"].as_str().unwrap().to_owned(), v["jars"][0]["file"].as_str().map(str::to_owned))
+        };
+        let (first, inner) = id(&jar);
+        let mut zip = read_jar(&jar).unwrap();
+        let mut last = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(&inner.unwrap()).unwrap(), &mut last).unwrap();
+        // the loader reads mods in the order of their ids
+        for other in ["accessories", "cobblemon", "mega_showdown", "xaerominimap", "zoomify"] {
+            assert!(first.as_str() < other && other < id(&last).0.as_str());
+        }
+        for j in [&jar, &last] {
+            assert_eq!(read_entry(j, &file.0).unwrap().as_bytes(), file.1);
+        }
     }
 
     #[test]

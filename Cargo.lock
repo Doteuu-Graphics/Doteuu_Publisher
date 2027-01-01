@@ -1003,6 +1003,7 @@ dependencies = [
 name = "dot-publisher"
 version = "1.3.0"
 dependencies = [
+ "base64 0.22.1",
  "dp-core",
  "serde_json",
  "tauri",

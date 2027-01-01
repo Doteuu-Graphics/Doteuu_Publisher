@@ -63,5 +63,7 @@ export function keyLabel(key: string | null | undefined): string {
   if (mouse) return MOUSE[mouse] ?? `마우스 ${mouse}번`;
   const name = key.replace(/^key\.keyboard\./, '');
   const pad = /^keypad\.(\d)$/.exec(name)?.[1];
+  // 한국어 자판에는 없는 키
+  if (name.startsWith('world.')) return `해외 자판 키 ${name.slice(6)}`;
   return LABEL.get(name) ?? (pad ? `숫자판 ${pad}` : name.toUpperCase());
 }

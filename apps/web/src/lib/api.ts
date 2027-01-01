@@ -38,8 +38,24 @@ export async function call<T = unknown>(method: string, params: Record<string, u
  */
 export async function saveText(name: string, text: string): Promise<string | null> {
   if (inTauri) return invoke<string | null>('save_text', { name, text });
+  return download(name, new Blob([text], { type: 'text/plain;charset=utf-8' }));
+}
+
+/** 그림 파일 저장 (saveText와 같게) */
+export async function saveImage(name: string, image: Blob): Promise<string | null> {
+  if (!inTauri) return download(name, image);
+  const url = await new Promise<string>((done, fail) => {
+    const r = new FileReader();
+    r.onload = () => done(r.result as string);
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(image);
+  });
+  return invoke<string | null>('save_image', { name, data: url.slice(url.indexOf(',') + 1) });
+}
+
+function download(name: string, blob: Blob) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  a.href = URL.createObjectURL(blob);
   a.download = name;
   document.body.append(a);
   a.click();

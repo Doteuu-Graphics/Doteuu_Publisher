@@ -21,6 +21,18 @@ async fn rpc(ctx: tauri::State<'_, Arc<Ctx>>, method: String, params: Value) -> 
 /// The admin picks where; `None` when they cancel. Only a file name is suggested, never a folder.
 #[tauri::command]
 async fn save_text(app: tauri::AppHandle, name: String, text: String) -> Result<Option<String>, String> {
+    save_as(app, name, text.into_bytes()).await
+}
+
+/// The same for a picture the page drew (the guide for players); `data` is base64
+#[tauri::command]
+async fn save_image(app: tauri::AppHandle, name: String, data: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    save_as(app, name, bytes).await
+}
+
+async fn save_as(app: tauri::AppHandle, name: String, bytes: Vec<u8>) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let name: String = name
         .chars()
@@ -34,7 +46,7 @@ async fn save_text(app: tauri::AppHandle, name: String, text: String) -> Result<
             return Ok(None);
         };
         let path = path.into_path().map_err(|e| e.to_string())?;
-        std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
         Ok(Some(path.display().to_string()))
     })
     .await
@@ -70,7 +82,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Ctx::new(store).with_self_install()))
-        .invoke_handler(tauri::generate_handler![rpc, open_url, quit_for_update, save_text])
+        .invoke_handler(tauri::generate_handler![rpc, open_url, quit_for_update, save_text, save_image])
         .run(tauri::generate_context!())
         .expect("Dot Publisher failed to start");
 }

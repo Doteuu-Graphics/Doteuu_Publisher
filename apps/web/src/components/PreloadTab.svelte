@@ -6,13 +6,14 @@
   import { app } from '../lib/state.svelte';
   import PreloadCommands from './PreloadCommands.svelte';
   import PreloadConfigs from './PreloadConfigs.svelte';
+  import PreloadGuide from './PreloadGuide.svelte';
   import PreloadKeys from './PreloadKeys.svelte';
   import PreloadTexts from './PreloadTexts.svelte';
 
   const p = $derived(app.current!);
   let scan = $state<Scan | null>(null);
   let step = $state('');
-  let view = $state<'texts' | 'keys' | 'commands' | 'configs'>('texts');
+  let view = $state<'texts' | 'keys' | 'commands' | 'configs' | 'guide'>('texts');
 
   const sum = (f: (j: Scan['jars'][number]) => number) => (scan?.jars ?? []).reduce((n, j) => n + f(j), 0);
 
@@ -64,11 +65,13 @@
       <button class:on={view === 'keys'} onclick={() => (view = 'keys')}>조작키 <span class="n">{sum((j) => j.keys)}</span></button>
       <button class:on={view === 'commands'} onclick={() => (view = 'commands')}>명령어 <span class="n">한글 {scan.aliases.length}</span></button>
       <button class:on={view === 'configs'} onclick={() => (view = 'configs')}>설정 파일 <span class="n">{sum((j) => j.configs.length) + scan.packConfigs.length}</span></button>
+      <button class:on={view === 'guide'} onclick={() => (view = 'guide')}>모아 보기</button>
     </div>
     {#if view === 'texts'}<PreloadTexts {scan} reload={() => load()} />
     {:else if view === 'keys'}<PreloadKeys />
     {:else if view === 'commands'}<PreloadCommands {scan} reload={() => load()} />
-    {:else}<PreloadConfigs {scan} />{/if}
+    {:else if view === 'configs'}<PreloadConfigs {scan} />
+    {:else}<PreloadGuide {scan} />{/if}
   {/if}
 {/if}
 

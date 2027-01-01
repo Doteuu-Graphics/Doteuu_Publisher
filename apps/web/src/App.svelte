@@ -311,6 +311,8 @@
     padding: 5px 14px 5px 6px;
     border-radius: 999px;
     font-size: 13px;
+    white-space: nowrap;
+    flex: none;
   }
   .account.active {
     background: var(--glass-strong);

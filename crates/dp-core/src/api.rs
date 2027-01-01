@@ -783,6 +783,140 @@ fn modpack_call(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
     }
 }
 
+/// "프리로드" (crate::preload)
+fn preload_call(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
+    use crate::preload;
+    use std::collections::BTreeMap;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Q {
+        #[serde(default)]
+        project_id: String,
+        #[serde(default)]
+        download: bool,
+        #[serde(default)]
+        jar: String,
+        #[serde(default)]
+        jars: Vec<String>,
+        #[serde(default)]
+        entry: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        strings: BTreeMap<String, String>,
+        #[serde(default)]
+        values: BTreeMap<String, Option<String>>,
+        #[serde(default)]
+        aliases: Vec<crate::project::CommandAlias>,
+    }
+    let q: Q = params(p)?;
+    let store = &ctx.store;
+    if q.text.len() > 8 * 1024 * 1024 {
+        return Err(invalid("8MB보다 작은 파일만 올릴 수 있어요"));
+    }
+    if method == "preload.readOptions" {
+        let keys = preload::read_options(&q.text);
+        if keys.is_empty() {
+            return Err(invalid("조작키가 있는 options.txt가 아니에요. 게임 폴더의 options.txt를 골라 주세요."));
+        }
+        return Ok(json!(keys.into_iter().map(|(name, key)| json!({ "name": name, "key": key })).collect::<Vec<_>>()));
+    }
+    let mut project = store.load(&q.project_id)?;
+    let dir = store.project_dir(&project.id)?;
+    let scan = |project: &Project, download: bool| {
+        struct Clear<'a>(&'a std::sync::Mutex<Option<String>>);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        let progress = &ctx.progress;
+        let _clear = download.then(|| Clear(progress));
+        preload::scan(store.root(), project, &dir, download, &|t| *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(t.to_owned()))
+    };
+    match method {
+        "preload.scan" => {
+            let s = scan(&project, q.download);
+            let saved = preload::texts_of(&dir)?;
+            let lines = preload::Lines::new(&project, &dir, &s, &saved)?;
+            let jars: Vec<Value> = s
+                .jars
+                .iter()
+                .map(|(j, f)| {
+                    let client = j.targets.iter().any(|t| t == CLIENT);
+                    let all = if client { f.en.values().flat_map(|m| m.values()).filter(|v| preload::translatable(v)).count() } else { 0 };
+                    json!({
+                        "id": j.id, "name": j.name, "targets": j.targets, "item": j.item, "texts": all,
+                        "missing": if client { lines.missing(f).len() } else { 0 },
+                        "keys": f.keys.len(), "commands": f.commands, "configs": f.configs, "messages": f.messages,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "jars": jars, "waiting": s.waiting, "aliases": project.command_aliases, "packConfigs": preload::pack_configs(&project, &dir), "packTargets": crate::modpack::server_targets(&project), "aliasesWithoutMod": preload::aliases_without_mod(&project),
+                "failed": s.failed.iter().map(|(n, w)| json!({ "name": n, "reason": w })).collect::<Vec<_>>(),
+            }))
+        }
+        "preload.batch" => {
+            let s = scan(&project, false);
+            let saved = preload::texts_of(&dir)?;
+            let lines = preload::Lines::new(&project, &dir, &s, &saved)?;
+            // about 700 lines: what chat AIs hand back whole
+            let parts = preload::batch(&s, &lines, &q.jars, 48 * 1024);
+            let n = parts.len();
+            let files: Vec<Value> = parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let count = m.len();
+                    json!({ "name": format!("ko_kr-{:02}of{n:02}.json", i + 1), "count": count, "text": serde_json::to_string_pretty(&m).expect("json") })
+                })
+                .collect();
+            Ok(json!(files))
+        }
+        "preload.rows" => {
+            let s = scan(&project, false);
+            let saved = preload::texts_of(&dir)?;
+            let lines = preload::Lines::new(&project, &dir, &s, &saved)?;
+            let (_, f) = s.jars.iter().find(|(j, _)| j.id == q.jar).ok_or_else(|| Error::NotFound(q.jar.clone()))?;
+            let rows: Vec<Value> = f
+                .en
+                .iter()
+                .flat_map(|(ns, m)| m.iter().map(move |(k, v)| (ns, k, v)))
+                .filter(|(_, _, v)| preload::translatable(v))
+                .map(|(ns, k, v)| json!({ "key": k, "source": v, "existing": lines.existing(k), "value": lines.saved(ns, k) }))
+                .collect();
+            Ok(json!(rows))
+        }
+        "preload.saveTexts" => Ok(to(&preload::save_texts(&dir, &scan(&project, false), &q.strings)?)),
+        "preload.importTexts" => {
+            let rows = crate::l10n::parse(crate::l10n::Format::Json, crate::l10n::strip_fence(q.text.strip_prefix('\u{feff}').unwrap_or(&q.text)))
+                .map_err(|e| invalid(format!("올린 파일을 JSON으로 읽지 못했어요: {e}")))?;
+            // an empty text in a file is a line left out, not a wish to remove it
+            let strings = rows.into_iter().filter(|r| !r.source.trim().is_empty()).map(|r| (r.key, r.source)).collect();
+            Ok(to(&preload::save_texts(&dir, &scan(&project, false), &strings)?))
+        }
+        "preload.keys" => {
+            let s = scan(&project, false);
+            let list = preload::bindings(&project, &s, &preload::texts_of(&dir)?);
+            Ok(json!({ "keys": list, "clashes": preload::clashes(&list), "moves": preload::arrange(&list) }))
+        }
+        "preload.setOptions" => {
+            preload::set_options(&mut project, &q.values)?;
+            store.save(&project)?;
+            Ok(to(&project))
+        }
+        "preload.setAliases" => {
+            project.command_aliases = q.aliases;
+            store.save(&project)?;
+            Ok(json!({ "project": project, "withoutMod": preload::aliases_without_mod(&project) }))
+        }
+        "preload.config" if q.jar.is_empty() => Ok(json!({ "text": preload::pack_config(&project, &dir, &q.entry)? })),
+        "preload.config" => Ok(json!({ "text": preload::config_text(&project, &dir, &q.jar, &q.entry)? })),
+        _ => Err(Error::NotFound(method.to_owned())),
+    }
+}
+
 pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Value> {
     match method {
         // publish returns its problems as data, not as an error
@@ -1421,6 +1555,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             store.save(&project)?;
             Ok(to(&project))
         }
+        m if m.starts_with("preload.") => preload_call(ctx, m, p),
         "items.addModrinth" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]

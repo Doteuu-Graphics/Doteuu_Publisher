@@ -74,6 +74,17 @@ pub struct Project {
     /// "내 필수 모드" this server does without (Modrinth project ids, crate::essentials)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub without_essentials: Vec<String>,
+    /// Other names for commands, on every server that can have them (crate::preload)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_aliases: Vec<CommandAlias>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandAlias {
+    /// `집` (typed as `/집`)
+    pub alias: String,
+    /// `home`, `openpac-claims claim`: what it stands for, without the slash
+    pub command: String,
 }
 
 /// A decoration image: a file in the project's `files/` (published with a hash) or a link to an
@@ -443,6 +454,7 @@ impl Project {
             no_server_list: false,
             game_options: Vec::new(),
             without_essentials: Vec::new(),
+            command_aliases: Vec::new(),
             icon: None,
             banners: Vec::new(),
             slide_seconds: None,
@@ -463,6 +475,16 @@ impl Project {
             }
             if self.game_options[..n].iter().any(|x| x.key == o.key) {
                 return Err(invalid(&format!("game option {:?} is listed twice", o.key)));
+            }
+        }
+        for (n, a) in self.command_aliases.iter().enumerate() {
+            let name_ok = (1..=32).contains(&a.alias.chars().count()) && !a.alias.chars().any(|c| c.is_whitespace() || c.is_control() || "/\\\"':$<>".contains(c));
+            let command_ok = (1..=200).contains(&a.command.chars().count()) && !a.command.starts_with(['/', ' ']) && !a.command.chars().any(char::is_control);
+            if !name_ok || !command_ok {
+                return Err(invalid(format!("한글 명령어 \"{}\": 이름은 띄어쓰기·기호 없이 32자까지, 원래 명령어는 / 없이 적어요.", a.alias)));
+            }
+            if self.command_aliases[..n].iter().any(|x| x.alias == a.alias) {
+                return Err(invalid(format!("한글 명령어 \"{}\"이(가) 두 번 있어요.", a.alias)));
             }
         }
         if self.format != PROJECT_FORMAT {

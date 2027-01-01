@@ -182,6 +182,19 @@ fn entries(
             None => out.push(own_entry(target, path, bytes.clone(), &format!("{name} 한국어"))),
         }
     }
+    // Korean command names (crate::preload)
+    for t in &project.targets {
+        for (path, bytes) in crate::preload::alias_files(project, t) {
+            out.push(own_entry(&t.id, &path, bytes, "한글 명령어"));
+        }
+    }
+    for target in crate::preload::aliases_without_mod(project) {
+        problems.push(Problem {
+            item: Some("한글 명령어".into()),
+            target,
+            message: "모드 서버에서 한글 명령어를 쓰려면 Command Aliases 모드가 서버에 있어야 해요. 프리로드 탭의 명령어에서 넣을 수 있어요.".into(),
+        });
+    }
     if let Some(pack) = &l10n.pack {
         out.push(own_entry(
             CLIENT,
@@ -504,9 +517,13 @@ fn build(project: &Project, project_dir: &Path, created: &str) -> std::result::R
         let group = |enforce: bool| -> serde_json::Map<String, Value> {
             project.game_options.iter().filter(|o| o.enforce == enforce).map(|o| (o.key.clone(), json!(o.value))).collect()
         };
+        let keys_without_version = project.game_options.iter().any(|o| o.key.starts_with("key_")) && !project.game_options.iter().any(|o| o.key == "version");
         let mut options = serde_json::Map::new();
         for (name, enforce) in [("enforce", true), ("initial", false)] {
-            let g = group(enforce);
+            let mut g = group(enforce);
+            if !enforce && keys_without_version {
+                g.insert("version".into(), json!(crate::preload::options_version(&project.minecraft)));
+            }
             if !g.is_empty() {
                 options.insert(name.into(), Value::Object(g));
             }

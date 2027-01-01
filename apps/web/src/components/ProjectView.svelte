@@ -2,6 +2,7 @@
   import { app } from '../lib/state.svelte';
   import WorkBar from './WorkBar.svelte';
   import ContentTab from './ContentTab.svelte';
+  import PreloadTab from './PreloadTab.svelte';
   import L10nTab from './L10nTab.svelte';
   import ServersTab from './ServersTab.svelte';
   import FilesTab from './FilesTab.svelte';
@@ -25,6 +26,7 @@
 
 {#key p.id}
   {#if app.tab === 'content'}<ContentTab />
+  {:else if app.tab === 'preload'}<PreloadTab />
   {:else if app.tab === 'l10n'}<L10nTab />
   {:else if app.tab === 'files'}<FilesTab />
   {:else if app.tab === 'configs'}<ConfigsTab />

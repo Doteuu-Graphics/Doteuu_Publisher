@@ -27,6 +27,8 @@ use crate::error::{Error, Result, invalid, io};
 use crate::project::{CLIENT, ItemSource, Placement, Project, RemoteFile};
 
 pub const LANG: &str = "ko_kr";
+/// Modrinth project of Fabric API
+const FABRIC_API: &str = "P7dR8mSH";
 pub const TRANSLATIONS_DIR: &str = "translations";
 pub const CACHE_DIR: &str = ".cache";
 /// Client path of the generated language pack
@@ -56,8 +58,7 @@ pub fn item_jar(project_dir: &Path, item: &crate::project::Item, placement: &Pla
     }
 }
 
-/// The original file, from `<project>/.cache/files/` or downloaded and checked (size, sha512)
-pub fn original(project_dir: &Path, f: &RemoteFile) -> Result<Vec<u8>> {
+fn cached(project_dir: &Path, f: &RemoteFile) -> Result<(PathBuf, Option<Vec<u8>>)> {
     if f.sha512.len() != 128 || !f.sha512.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid(format!("{}: bad sha512", f.filename)));
     }
@@ -70,23 +71,40 @@ pub fn original(project_dir: &Path, f: &RemoteFile) -> Result<Vec<u8>> {
         && bytes.len() as u64 == f.size
         && hex::encode(Sha512::digest(&bytes)) == f.sha512
     {
+        return Ok((path, Some(bytes)));
+    }
+    Ok((path, None))
+}
+
+/// The original file without keeping it (a copy kept earlier is used)
+pub(crate) fn fetch(project_dir: &Path, f: &RemoteFile) -> Result<Vec<u8>> {
+    match cached(project_dir, f)? {
+        (_, Some(bytes)) => Ok(bytes),
+        _ => download(f),
+    }
+}
+
+/// The original file, from `<project>/.cache/files/` or downloaded and checked (size, sha512)
+pub fn original(project_dir: &Path, f: &RemoteFile) -> Result<Vec<u8>> {
+    let (path, bytes) = cached(project_dir, f)?;
+    if let Some(bytes) = bytes {
         return Ok(bytes);
     }
+    let bytes = download(f)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io("create folder", parent))?;
+    }
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, &bytes).map_err(io("write", &tmp))?;
+    std::fs::rename(&tmp, &path).map_err(io("write", &path))?;
+    Ok(bytes)
+}
+
+fn download(f: &RemoteFile) -> Result<Vec<u8>> {
     if !f.url.starts_with("https://") || f.size > MAX_JAR {
         return Err(invalid(format!("{}: cannot download {}", f.filename, f.url)));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .max_redirects(5)
-        .timeout_global(Some(Duration::from_secs(300)))
-        .user_agent(concat!(
-            "Doteuu-Graphics/Dot-Publisher/",
-            env!("CARGO_PKG_VERSION"),
-            " (+https://doteuu.com)"
-        ))
-        .build()
-        .into();
-    let mut response = agent
+    let mut response = agent()
         .get(&f.url)
         .call()
         .map_err(|e| Error::Network(format!("{}: {e}", f.filename)))?;
@@ -102,13 +120,21 @@ pub fn original(project_dir: &Path, f: &RemoteFile) -> Result<Vec<u8>> {
             f.filename
         )));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io("create folder", parent))?;
-    }
-    let tmp = path.with_extension("part");
-    std::fs::write(&tmp, &bytes).map_err(io("write", &tmp))?;
-    std::fs::rename(&tmp, &path).map_err(io("write", &path))?;
     Ok(bytes)
+}
+
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(5)
+        .timeout_global(Some(Duration::from_secs(300)))
+        .user_agent(concat!(
+            "Doteuu-Graphics/Dot-Publisher/",
+            env!("CARGO_PKG_VERSION"),
+            " (+https://doteuu.com)"
+        ))
+        .build()
+        .into()
 }
 
 // ---------------------------------------------------------------- formats
@@ -1203,7 +1229,7 @@ pub struct Imported {
 }
 
 /// Drops a Markdown code fence an LLM may wrap the file in (```json … ```)
-fn strip_fence(text: &str) -> &str {
+pub(crate) fn strip_fence(text: &str) -> &str {
     let t = text.trim();
     let Some(rest) = t.strip_prefix("```") else { return text };
     let body = rest.split_once('\n').map_or("", |(_, b)| b);
@@ -1333,11 +1359,37 @@ pub fn output(project: &Project, project_dir: &Path) -> std::result::Result<Outp
             }
         }
     }
+    // texts prepared for many mods at once (crate::preload); a mod's own translation wins
+    match crate::preload::texts_of(project_dir) {
+        Ok(texts) if !texts.is_empty() => {
+            if !matches!(project.loader.as_ref().map(|l| l.kind.as_str()), Some("fabric" | "quilt")) {
+                problems.push(("한국어 팩".into(), CLIENT.into(), "언어 팩은 지금 Fabric·Quilt 클라이언트만 지원해요.".into()));
+            }
+            for (ns, strings) in texts {
+                let to = format!("assets/{ns}/lang/{LANG}.json");
+                if check_path(&to).is_err() {
+                    continue;
+                }
+                let mut all: Map<String, Value> = strings.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+                let at = pack_files.iter().position(|(n, _)| *n == to);
+                if let Some(Ok(Value::Object(unit))) = at.map(|i| serde_json::from_slice(&pack_files[i].1)) {
+                    all.extend(unit);
+                }
+                let bytes = serde_json::to_vec_pretty(&all).expect("json");
+                match at {
+                    Some(i) => pack_files[i].1 = bytes,
+                    None => pack_files.push((to, bytes)),
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(e) => problems.push(("한국어 팩".into(), CLIENT.into(), e.to_string())),
+    }
     if !pack_files.is_empty() {
         let has_fabric_api = project.items.iter().any(|i| {
             matches!(&i.source, ItemSource::Modrinth { slug, .. } if slug == "fabric-api")
                 && i.placements.iter().any(|p| p.target == CLIENT)
-        });
+        }) || project.modpack.iter().flat_map(|m| &m.provides).any(|p| p.project_id == FABRIC_API && p.side.client());
         if !has_fabric_api {
             problems.push((
                 "한국어 팩".into(),

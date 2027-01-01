@@ -6,7 +6,7 @@
 //! values. Everything else is "unknown". It is a good guess, not proof: names built at run time
 //! are not seen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Val {
@@ -254,8 +254,27 @@ const KEY_CLASSES: [&str; 3] = [
     "net/minecraft/client/option/KeyBinding",
 ];
 
+/// How deep and how often calls inside a class are followed
+const MAX_DEPTH: usize = 4;
+const MAX_FOLLOWED: usize = 400;
+
+struct Method<'a> {
+    name: &'a str,
+    desc: &'a str,
+    code: &'a [u8],
+}
+
 struct Walk<'a> {
     pool: &'a Pool,
+    /// The class being read, and its methods
+    class: &'a str,
+    methods: &'a [Method<'a>],
+    depth: usize,
+    followed: usize,
+    /// Methods (by index) whose commands are known from the calls to them
+    understood: HashSet<usize>,
+    /// What the method being walked gives back
+    returned: Val,
     is_key_class: &'a dyn Fn(&str) -> bool,
     stack: Vec<Val>,
     locals: HashMap<u16, Val>,
@@ -346,6 +365,41 @@ impl Walk<'_> {
         }
     }
 
+    /// Names often come through a helper: `add(dispatcher, "mail")`, `register(home("home"))`.
+    /// Walks a method of the same class with the values it is called with; what it gives back
+    /// when that is a command node.
+    fn follow(&mut self, name: &str, desc: &str, types: &[&str], ret: &str, args: &[Val], instance: bool) -> Option<Val> {
+        let builder = ret.contains("ArgumentBuilder") || ret.contains("CommandNode");
+        let registers = types.iter().any(|t| t.ends_with("brigadier/CommandDispatcher;")) && args.iter().any(|a| matches!(a, Val::Str(_)));
+        if !(builder || registers) || self.depth >= MAX_DEPTH || self.followed >= MAX_FOLLOWED {
+            return None;
+        }
+        let at = self.methods.iter().position(|m| m.name == name && m.desc == desc)?;
+        let mut locals = HashMap::new();
+        let mut slot = u16::from(instance);
+        for (t, a) in types.iter().zip(args) {
+            locals.insert(slot, a.clone());
+            slot += if matches!(*t, "J" | "D") { 2 } else { 1 };
+        }
+        self.followed += 1;
+        self.depth += 1;
+        let stack = std::mem::take(&mut self.stack);
+        let outer = std::mem::replace(&mut self.locals, locals);
+        let returned = std::mem::replace(&mut self.returned, Val::Unknown);
+        let (lost, known) = (self.lost, self.registered.len());
+        let _ = self.run(self.methods[at].code);
+        self.depth -= 1;
+        self.stack = stack;
+        self.locals = outer;
+        self.lost = lost;
+        let result = std::mem::replace(&mut self.returned, returned);
+        let node = matches!(result, Val::Node(_));
+        if node || self.registered.len() > known {
+            self.understood.insert(at);
+        }
+        node.then_some(result)
+    }
+
     fn call(&mut self, op: u8, i: u16) {
         let (owner, name, desc) = self.pool.member(i);
         let (types, ret) = descriptor(desc);
@@ -365,7 +419,13 @@ impl Walk<'_> {
         // brigadier: literal("x") and argument("x", type), by the builder they return
         let literal = ret.contains("LiteralArgumentBuilder") && receiver.is_none();
         let argument = ret.contains("RequiredArgumentBuilder") && receiver.is_none();
+        let followed = if owner == self.class {
+            self.follow(name, desc, &types, ret, &args, receiver.is_some())
+        } else {
+            None
+        };
         match (&receiver, args.first()) {
+            _ if followed.is_some() => result = followed.unwrap_or(Val::Unknown),
             (None, Some(Val::Str(s))) if literal => result = node(self, s, false),
             (None, Some(Val::Str(s))) if argument => result = node(self, s, true),
             // node.then(child): the same node, one child more; requires(), executes(): the same node
@@ -558,7 +618,14 @@ impl Walk<'_> {
                     }
                     self.stack.clear();
                 }
-                0xac..=0xb1 | 0xbf => self.stack.clear(),
+                0xb0 => {
+                    let v = self.pop();
+                    if matches!(v, Val::Node(_)) {
+                        self.returned = v;
+                    }
+                    self.stack.clear();
+                }
+                0xac..=0xaf | 0xb1 | 0xbf => self.stack.clear(),
                 0xb2..=0xb5 => {
                     let i = r.u2()?;
                     self.field(op, i);
@@ -610,7 +677,7 @@ impl Walk<'_> {
     fn commands(&mut self) {
         // registered through a helper: nodes that are nobody's child are the roots
         if self.lost {
-            let children: std::collections::HashSet<usize> =
+            let children: HashSet<usize> =
                 self.nodes.iter().flat_map(|n| n.children.iter().copied()).collect();
             for i in 0..self.nodes.len() {
                 if !self.nodes[i].argument && !children.contains(&i) && !self.registered.contains(&i) {
@@ -672,16 +739,20 @@ pub fn read(bytes: &[u8], own: &[String], found: &mut Found) -> Option<()> {
     }
     r.u4()?;
     let pool = Pool::read(&mut r)?;
-    r.take(6)?;
+    r.take(2)?;
+    let class = pool.text(r.u2()?);
+    r.take(2)?;
     let n = r.u2()? as usize;
     r.take(n * 2)?;
     // `DebugKeybindings`: for the mod's authors, not in a player's game
     let debug = names(bytes).is_some_and(|(this, _)| this.rsplit('/').next().is_some_and(|c| c.starts_with("Debug")));
     let known = (found.keys.len(), found.tails.len());
     let is_key_class = |c: &str| KEY_CLASSES.contains(&c) || own.iter().any(|o| o == c);
+    let mut methods = Vec::new();
     for part in 0..2 {
         for _ in 0..r.u2()? {
-            r.take(6)?;
+            r.take(2)?;
+            let (method, desc) = (pool.text(r.u2()?), pool.text(r.u2()?));
             for _ in 0..r.u2()? {
                 let name = pool.text(r.u2()?);
                 let len = r.u4()? as usize;
@@ -690,19 +761,42 @@ pub fn read(bytes: &[u8], own: &[String], found: &mut Found) -> Option<()> {
                     let mut c = Reader(body, 4);
                     let len = c.u4()? as usize;
                     let code = c.take(len)?;
-                    let mut w = Walk {
-                        pool: &pool,
-                        is_key_class: &is_key_class,
-                        stack: Vec::new(),
-                        locals: HashMap::new(),
-                        nodes: Vec::new(),
-                        registered: Vec::new(),
-                        lost: false,
-                        found,
-                    };
-                    let _ = w.run(code);
-                    w.commands();
+                    methods.push(Method { name: method, desc, code });
                 }
+            }
+        }
+    }
+    let mut commands: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut understood = HashSet::new();
+    let before = std::mem::take(&mut found.commands);
+    for m in &methods {
+        let mut w = Walk {
+            pool: &pool,
+            class,
+            methods: &methods,
+            depth: 0,
+            followed: 0,
+            understood: std::mem::take(&mut understood),
+            returned: Val::Unknown,
+            is_key_class: &is_key_class,
+            stack: Vec::new(),
+            locals: HashMap::new(),
+            nodes: Vec::new(),
+            registered: Vec::new(),
+            lost: false,
+            found,
+        };
+        let _ = w.run(m.code);
+        w.commands();
+        understood = std::mem::take(&mut w.understood);
+        commands.push(std::mem::take(&mut found.commands));
+    }
+    found.commands = before;
+    // a helper on its own does not know the names it is called with: the calls do
+    for (_, list) in commands.into_iter().enumerate().filter(|(i, _)| !understood.contains(i)) {
+        for c in list {
+            if !found.commands.contains(&c) && found.commands.len() < 2000 {
+                found.commands.push(c);
             }
         }
     }
@@ -732,6 +826,34 @@ mod tests {
         assert_eq!(key_name(3, true).as_deref(), Some("key.mouse.4"));
         assert_eq!(key_name(295, false).as_deref(), Some("key.keyboard.f6"));
         assert_eq!(key_name(999, false), None);
+    }
+
+    #[test]
+    fn names_given_to_a_helper_are_found() {
+        let mut found = Found::default();
+        read(include_bytes!("../tests/data/HelperCommands.class"), &[], &mut found).unwrap();
+        let mut commands: Vec<String> = found.commands.iter().map(|c| c.join(" ")).collect();
+        commands.sort();
+        assert_eq!(
+            commands,
+            [
+                "home",
+                "home set",
+                "lonely",
+                "loop",
+                "mail",
+                "mail open",
+                "mail send",
+                "mail send all",
+                "plain",
+                "plain one",
+                "warp",
+                "메일",
+                "메일 보내기",
+                "메일 보내기 all",
+                "메일 열기",
+            ]
+        );
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::l10n::{self, Format};
 use crate::project::{CLIENT, GameOption, ItemSource, Project, RemoteFile};
 
 /// Bumped when reading jars changes: older results are read again
-const CACHE: &str = "preload-5";
+const CACHE: &str = "preload-6";
 /// In its own folder, like the translations of an item: the backup in the repository takes it along
 const TEXTS: &str = "preload/texts.json";
 const MAX_ENTRY: u64 = 8 * 1024 * 1024;

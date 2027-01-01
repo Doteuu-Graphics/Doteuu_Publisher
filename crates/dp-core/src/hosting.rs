@@ -433,6 +433,8 @@ pub fn upload(
         branch,
         release,
     } = storage;
+    // as they are now: uploading the files takes a while
+    let mut files = read_files(publish_dir, names)?;
     progress("릴리스 확인");
     let rel = gh.release(owner, repo, release, branch)?;
     let existing = gh.assets(owner, repo, rel.id)?;
@@ -468,7 +470,6 @@ pub fn upload(
         uploaded += 1;
     }
     progress("명세 올리는 중");
-    let mut files = read_files(publish_dir, names)?;
     // Pages serves files as they are (no Jekyll build)
     files.push((".nojekyll".into(), Vec::new()));
     files.extend(backup.iter().cloned());

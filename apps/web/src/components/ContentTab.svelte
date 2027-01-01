@@ -65,11 +65,16 @@
   let showIssues = $state(true);
 
   async function check() {
+    const id = p.id;
     checking = true;
     try {
-      const r = await call<{ project: Project; issues: Issue[]; offline: boolean }>('compat.check', { projectId: p.id });
+      await app.settled();
+      const edits = app.edits;
+      const r = await call<{ project: Project; issues: Issue[]; offline: boolean }>('compat.check', { projectId: id });
+      if (app.current?.id !== id) return;
       issues = r.issues;
-      if (JSON.stringify(r.project) !== JSON.stringify($state.snapshot(p))) app.replace(r.project);
+      // 확인하는 사이에 고쳤으면 화면의 것이 더 새것이다
+      if (app.edits === edits && JSON.stringify(r.project) !== JSON.stringify($state.snapshot(p))) app.replace(r.project);
       const unknown = [...new Set(r.issues.map((i) => i.other).filter((x): x is string => !!x && !otherNames[x]))];
       if (unknown.length) {
         const list = await call<{ id: string; title: string }[]>('modrinth.projects', { ids: unknown });

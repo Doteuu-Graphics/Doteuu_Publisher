@@ -43,7 +43,11 @@ class AppState {
   }
   error = $state('');
   dataDir = $state('');
-  busy = $state(false);
+  /** 도는 일의 수: 하나가 먼저 끝나도 나머지가 끝날 때까지 바쁘다 */
+  private running = $state(0);
+  get busy() {
+    return this.running > 0;
+  }
 
   async loadList() {
     this.dists = await call<DistSummary[]>('dists.list');
@@ -83,6 +87,14 @@ class AppState {
   /** 저장은 한 번에 하나씩: 빨리 이어서 고쳐도 앞의 변경이 덮이지 않게 */
   private saving: Promise<void> = Promise.resolve();
   private saveSeq = 0;
+  /** 화면에서 고친 횟수. 오래 걸리는 일의 결과가 그사이의 편집을 덮지 않는지 볼 때 쓴다 */
+  get edits() {
+    return this.saveSeq;
+  }
+  /** 저장 중인 편집이 끝날 때까지 */
+  settled() {
+    return this.saving;
+  }
 
   /** 화면에서 고친 서버를 저장한다. 실패하면 저장된 상태로 되돌린다 */
   async save(p: Project) {
@@ -122,14 +134,14 @@ class AppState {
   /** 오류를 화면 위에 보여 주는 실행 */
   async run<T>(f: () => Promise<T>): Promise<T | undefined> {
     this.error = '';
-    this.busy = true;
+    this.running++;
     try {
       return await f();
     } catch (e) {
       this.error = (e as Error).message;
       return undefined;
     } finally {
-      this.busy = false;
+      this.running--;
     }
   }
 }

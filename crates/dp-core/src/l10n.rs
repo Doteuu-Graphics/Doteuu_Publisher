@@ -1060,6 +1060,21 @@ pub fn copy_target(project_dir: &Path, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
+/// Translations of an item that got another id (an own jar replaced by one with another name).
+/// What an older item of that name left is put in the trash.
+pub fn move_item(store: &crate::store::Store, project_id: &str, from: &str, to: &str) -> Result<()> {
+    let project_dir = store.project_dir(project_id)?;
+    let dir = |id: &str| Ok(unit_path(&project_dir, id, "x")?.parent().expect("has a parent").to_owned());
+    let (from, to): (PathBuf, PathBuf) = (dir(from)?, dir(to)?);
+    if from == to || !from.is_dir() {
+        return Ok(());
+    }
+    if to.exists() {
+        store.to_trash(&to, "translations", project_id)?;
+    }
+    std::fs::rename(&from, &to).map_err(io("move", &from))
+}
+
 /// Translations of a server taken out of the project
 pub fn drop_target(project_dir: &Path, target: &str) -> Result<()> {
     for path in target_files(project_dir, target) {
@@ -1093,7 +1108,9 @@ fn write_units(project_dir: &Path, item_id: &str, target: &str, units: Vec<Unit>
     }
     let mut bytes = serde_json::to_vec_pretty(&UnitFile { units }).expect("json");
     bytes.push(b'\n');
-    std::fs::write(&path, bytes).map_err(io("write", &path))
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes).map_err(io("write", &tmp))?;
+    std::fs::rename(&tmp, &path).map_err(io("write", &path))
 }
 
 /// Checks and stores one unit (replacing the one for the same entry)
@@ -1297,13 +1314,23 @@ pub fn match_translation(format: Format, source: &str, text: &str) -> Result<Imp
 
 // ---------------------------------------------------------------- publish
 
+/// A Korean settings or text file next to a mod or plugin
+pub struct DataFile {
+    pub target: String,
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The item it belongs to
+    pub name: String,
+    /// It holds text of a private file, so it is as private
+    pub private: bool,
+}
+
 /// What localization adds to a publish
 #[derive(Default)]
 pub struct Output {
     /// (item id, target) → patched jar
     pub patched: HashMap<(String, String), Vec<u8>>,
-    /// (target, path, bytes, item name)
-    pub data: Vec<(String, String, Vec<u8>, String)>,
+    pub data: Vec<DataFile>,
     /// Client language pack
     pub pack: Option<Vec<u8>>,
 }
@@ -1374,9 +1401,13 @@ pub fn output(project: &Project, project_dir: &Path) -> std::result::Result<Outp
                         }
                     }
                     Mode::Patch => replace.push((u.out.clone(), bytes)),
-                    Mode::Data => out
-                        .data
-                        .push((p.target.clone(), u.out.clone(), bytes, item.name.clone())),
+                    Mode::Data => out.data.push(DataFile {
+                        target: p.target.clone(),
+                        path: u.out.clone(),
+                        bytes,
+                        name: item.name.clone(),
+                        private: item.private,
+                    }),
                 }
             }
             if !replace.is_empty() {

@@ -1,5 +1,6 @@
 // 여러 Modrinth 모드를 한 번에 넣기 (추천 모드·내 필수 모드가 함께 쓴다)
 import { call, type Project } from './api';
+import { app } from './state.svelte';
 
 export interface Message {
   tone: 'ok' | 'warn';
@@ -33,6 +34,8 @@ export async function addMods(projectId: string, list: ToAdd[], step: (text: str
         continue;
       }
       project = r.project ?? project;
+      // 다음 모드를 넣는 사이에 고쳐도 방금 넣은 것이 빠지지 않게 바로 반영한다
+      if (r.project && app.current?.id === r.project.id) app.replace(r.project);
       names.push(...(r.added ?? []).map((a) => a.name));
       for (const s of r.skipped ?? []) messages.push({ tone: 'warn', text: `${s.name}: ${s.reason}` });
     } catch (e) {

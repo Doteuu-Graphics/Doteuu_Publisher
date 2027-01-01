@@ -111,6 +111,21 @@ fn missing_essentials(ctx: &Ctx, dist_id: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// A change that asks the network takes a while, and the admin goes on editing meanwhile: it is
+/// then made again on what is saved by now, so that neither is lost. `f` says what came of it and
+/// whether to save.
+fn edit<T>(ctx: &Ctx, id: &str, mut f: impl FnMut(&mut Project) -> Result<(T, bool)>) -> Result<(Project, T)> {
+    for _ in 0..5 {
+        let before = ctx.store.load(id)?;
+        let mut project = before.clone();
+        let (out, save) = f(&mut project)?;
+        if !save || ctx.store.replace(&before, &project)? {
+            return Ok((project, out));
+        }
+    }
+    Err(invalid("그사이 서버가 계속 바뀌어서 저장하지 못했어요. 잠시 뒤 다시 하세요."))
+}
+
 fn publish_run(ctx: &Ctx, dist_id: &str, force: bool) -> Result<Value> {
     let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
     struct Clear<'a>(&'a Ctx);
@@ -158,10 +173,17 @@ fn publish_run(ctx: &Ctx, dist_id: &str, force: bool) -> Result<Value> {
     match export::publish_dist(&ctx.store, &dist) {
         Ok(r) => {
             let changes = crate::diff::diff(&before, &crate::diff::snapshot(&out));
-            let private = match dist.work {
+            let mut private = match dist.work {
                 Some(_) => crate::work::private_hashes(&ctx.store, &dist)?,
                 None => Default::default(),
             };
+            // another server may send the same file openly: its manifest needs the public copy
+            let open = crate::diff::referenced_urls(&out);
+            let public = |h: &String| {
+                open.contains(&export::object_url(h))
+                    || dist.storage.as_ref().is_some_and(|s| open.contains(&s.object_url(crate::github::WEB, h)))
+            };
+            private.retain(|h| !public(h));
             // left from a publish before they were marked private
             for sha in &private {
                 let _ = std::fs::remove_file(out.join("objects").join(&sha[..2]).join(sha));
@@ -298,6 +320,7 @@ fn record_history(ctx: &Ctx, dist_id: &str, at: &str, changes: &[crate::diff::Se
 /// Stored files (local `objects/` and release assets) that neither the current publish nor the
 /// previous two use. `apply` deletes them; otherwise only counts.
 fn cleanup(ctx: &Ctx, dist_id: &str, apply: bool) -> Result<Value> {
+    let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
     let dist = ctx.store.load_dist(dist_id)?;
     let out = ctx.store.dist_publish_dir(&dist)?;
     if let Some(storage) = &dist.storage {
@@ -359,6 +382,8 @@ fn sync_notices(ctx: &Ctx, server_id: &str) -> Value {
         return json!({ "published": "none" });
     };
     let run = || -> Result<Value> {
+        // after a publish that is running: both write the folder
+        let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
         let out = ctx.store.dist_publish_dir(&dist)?;
         let gh = match &dist.storage {
             Some(storage) => {
@@ -514,6 +539,7 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
     std::fs::write(&file, &bytes).map_err(crate::error::io("write", &file))?;
     let mut old_version = None;
     let mut old_path = None;
+    let mut old_id = None;
     if let Some(at) = old {
         // keep how it was: optional group on the client, sync policy
         let before = project.items.remove(at);
@@ -532,9 +558,10 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
             old_version = Some(version.clone());
             old_path = Some(path.clone());
         }
+        old_id = Some(before.id);
     }
     project.items.push(Item {
-        id,
+        id: id.clone(),
         name: info.name.clone(),
         source: ItemSource::Local { path: path.clone(), version: info.version.clone(), mod_id: info.id.clone() },
         placements,
@@ -543,6 +570,10 @@ fn add_jar(store: &Store, project_id: &str, file_name: &str, base64: &str) -> Re
         based_on: None,
             });
     store.save(&project)?;
+    // a new file name is a new id: its translations follow
+    if let Some(old_id) = old_id.filter(|o| *o != id) {
+        crate::l10n::move_item(store, &project.id, &old_id, &id)?;
+    }
     if let Some(old_path) = old_path.filter(|o| *o != path) {
         remove_own_copy(store, &project, &old_path)?;
     }
@@ -1397,16 +1428,20 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let q: ByDist = params(p)?;
             let dist = store.load_dist(&q.dist_id)?;
             // compare with what the repository serves now (no network: with the local folder)
+            // while a publish runs the folder is its own
             if let Some(storage) = &dist.storage
                 && let Ok(gh) = ctx.github_client()
+                && let Ok(_busy) = ctx.busy.try_lock()
             {
                 let _ = crate::hosting::pull(&gh, storage, &store.dist_publish_dir(&dist)?);
             }
             let changes = export::preview_dist(store, &dist)?;
             let mut compat = Vec::new();
             for id in &dist.servers {
-                let Ok(mut project) = store.load(id) else { continue };
-                ask_for_check(ctx, &mut project)?;
+                if store.load(id).is_err() {
+                    continue;
+                }
+                let (project, _) = ask_for_check(ctx, id)?;
                 let issues = crate::compat::check(&project);
                 let errors = issues.iter().filter(|i| i.level == crate::compat::Level::Error).count();
                 if errors > 0 {
@@ -1584,23 +1619,25 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 true
             }
             let q: Q = params(p)?;
-            let mut project = store.load(&q.project_id)?;
-            let had: std::collections::HashSet<String> = project.items.iter().map(|i| i.id.clone()).collect();
-            let out = add_modrinth(ctx, &mut project, &q.modrinth_id, q.version_id, q.with_dependencies)?;
-            if let Some(place) = q.place
-                && let Some(at) = project.items.iter().position(|i| !had.contains(&i.id))
-                && let ItemSource::Modrinth { project_id, project_type, .. } = project.items[at].source.clone()
-            {
-                // the first new item is the one asked for; its dependencies follow
-                let versions = ctx.modrinth.versions(&project_id, &project.minecraft)?;
-                let placements = classify::placed(&project, &project_type, &versions, &project.items[at].placements, place);
-                project.items[at].placements = placements;
-            }
+            let (project, out) = edit(ctx, &q.project_id, |project| {
+                let had: std::collections::HashSet<String> = project.items.iter().map(|i| i.id.clone()).collect();
+                let out = add_modrinth(ctx, project, &q.modrinth_id, q.version_id.clone(), q.with_dependencies)?;
+                if let Some(place) = q.place
+                    && let Some(at) = project.items.iter().position(|i| !had.contains(&i.id))
+                    && let ItemSource::Modrinth { project_id, project_type, .. } = project.items[at].source.clone()
+                {
+                    // the first new item is the one asked for; its dependencies follow
+                    let versions = ctx.modrinth.versions(&project_id, &project.minecraft)?;
+                    let placements = classify::placed(project, &project_type, &versions, &project.items[at].placements, place);
+                    project.items[at].placements = placements;
+                }
+                let save = out.conflicts.is_empty() || q.confirm;
+                Ok((out, save))
+            })?;
             if !out.conflicts.is_empty() && !q.confirm {
                 // nothing saved: the screen asks first
                 return Ok(json!({ "needsConfirm": true, "conflicts": out.conflicts }));
             }
-            store.save(&project)?;
             Ok(json!({
                 "project": project, "added": out.added, "skipped": out.skipped,
                 "optional": out.optional, "conflicts": out.conflicts,
@@ -1637,12 +1674,13 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 id: String,
             }
             let q: Q = params(p)?;
-            let mut project = store.load(&q.project_id)?;
-            if crate::dotmods::item(&project, &q.id).is_some() {
-                return Err(invalid("이미 들어 있어요."));
-            }
-            let out = put_dot(ctx, &mut project, &crate::dotmods::fetch()?, &q.id)?;
-            store.save(&project)?;
+            let index = crate::dotmods::fetch()?;
+            let (project, out) = edit(ctx, &q.project_id, |project| {
+                if crate::dotmods::item(project, &q.id).is_some() {
+                    return Err(invalid("이미 들어 있어요."));
+                }
+                Ok((put_dot(ctx, project, &index, &q.id)?, true))
+            })?;
             Ok(json!({ "project": project, "added": out.added, "skipped": out.skipped }))
         }
         "items.setVersion" => {
@@ -1655,18 +1693,16 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 version_id: String,
             }
             let q: Q = params(p)?;
-            let mut project = store.load(&q.project_id)?;
             let v = ctx.modrinth.version(&q.version_id)?;
-            let out = set_version(ctx, &mut project, &q.item_id, &q.target, &v)?;
-            store.save(&project)?;
+            let (project, out) =
+                edit(ctx, &q.project_id, |project| Ok((set_version(ctx, project, &q.item_id, &q.target, &v)?, true)))?;
             Ok(json!({ "project": project, "added": out.added, "skipped": out.skipped, "conflicts": out.conflicts }))
         }
         "compat.check" => {
             let q: ById = params(p)?;
-            let mut project = store.load(&q.project_id)?;
-            let offline = !ask_for_check(ctx, &mut project)?;
+            let (project, online) = ask_for_check(ctx, &q.project_id)?;
             let issues = crate::compat::check(&project);
-            Ok(json!({ "project": project, "issues": issues, "offline": offline }))
+            Ok(json!({ "project": project, "issues": issues, "offline": !online }))
         }
         "compat.fix" => {
             #[derive(Deserialize)]
@@ -1676,43 +1712,44 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 fixes: Vec<crate::compat::Fix>,
             }
             let q: Q = params(p)?;
-            let mut project = store.load(&q.project_id)?;
-            let mut added = Vec::new();
-            let mut problems = Vec::new();
-            for fix in q.fixes {
-                match fix {
-                    crate::compat::Fix::AddDependency { project_id, version_id } => {
-                        if project.items.iter().any(|i| i.id == format!("modrinth:{project_id}")) {
-                            continue;
-                        }
-                        match add_modrinth(ctx, &mut project, &project_id, version_id, true) {
-                            Ok(out) => {
-                                added.extend(out.added);
-                                problems.extend(out.skipped);
+            let (project, (added, problems)) = edit(ctx, &q.project_id, |project| {
+                let mut added = Vec::new();
+                let mut problems = Vec::new();
+                for fix in q.fixes.clone() {
+                    match fix {
+                        crate::compat::Fix::AddDependency { project_id, version_id } => {
+                            if project.items.iter().any(|i| i.id == format!("modrinth:{project_id}")) {
+                                continue;
                             }
-                            Err(e) => problems.push(json!({ "name": project_id, "reason": e.to_string() })),
-                        }
-                    }
-                    crate::compat::Fix::Compatible { item_id, target } => {
-                        match compatible_version(ctx, &project, &item_id, &target) {
-                            Ok(v) => {
-                                let out = set_version(ctx, &mut project, &item_id, &target, &v)?;
-                                added.extend(out.added);
+                            match add_modrinth(ctx, project, &project_id, version_id, true) {
+                                Ok(out) => {
+                                    added.extend(out.added);
+                                    problems.extend(out.skipped);
+                                }
+                                Err(e) => problems.push(json!({ "name": project_id, "reason": e.to_string() })),
                             }
-                            Err(e) => problems.push(json!({ "name": item_id, "reason": e.to_string() })),
                         }
-                    }
-                    crate::compat::Fix::PackBoth { project_id } => {
-                        let listing = crate::modpack::listing(&project, &store.project_dir(&project.id)?);
-                        match (&mut project.modpack, listing) {
-                            (Some(pack), Some(listing)) => pack.choose(&listing, &project_id, Some(crate::modpack::Side::Both))?,
-                            _ => problems.push(json!({ "name": project_id, "reason": "모드팩 목록이 이 PC에 없어요. 같은 버전을 다시 넣어 주세요." })),
+                        crate::compat::Fix::Compatible { item_id, target } => {
+                            match compatible_version(ctx, project, &item_id, &target) {
+                                Ok(v) => {
+                                    let out = set_version(ctx, project, &item_id, &target, &v)?;
+                                    added.extend(out.added);
+                                }
+                                Err(e) => problems.push(json!({ "name": item_id, "reason": e.to_string() })),
+                            }
                         }
+                        crate::compat::Fix::PackBoth { project_id } => {
+                            let listing = crate::modpack::listing(project, &store.project_dir(&project.id)?);
+                            match (&mut project.modpack, listing) {
+                                (Some(pack), Some(listing)) => pack.choose(&listing, &project_id, Some(crate::modpack::Side::Both))?,
+                                _ => problems.push(json!({ "name": project_id, "reason": "모드팩 목록이 이 PC에 없어요. 같은 버전을 다시 넣어 주세요." })),
+                            }
+                        }
+                        crate::compat::Fix::Remove { item_id } => project.items.retain(|i| i.id != item_id),
                     }
-                    crate::compat::Fix::Remove { item_id } => project.items.retain(|i| i.id != item_id),
                 }
-            }
-            store.save(&project)?;
+                Ok(((added, problems), true))
+            })?;
             let issues = crate::compat::check(&project);
             Ok(json!({ "project": project, "added": added, "problems": problems, "issues": issues }))
         }
@@ -1736,32 +1773,31 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 updates: Vec<One>,
             }
             let q: Q = params(p)?;
-            let mut project = store.load(&q.project_id)?;
-            // a Dot mod changes everywhere at once: its parts on both sides belong together
-            let dot: std::collections::BTreeSet<String> = (project.items.iter())
-                .filter(|i| q.updates.iter().any(|u| u.item_id == i.id))
-                .filter_map(|i| match &i.source {
-                    ItemSource::Dot { mod_id, .. } => Some(mod_id.clone()),
-                    _ => None,
-                })
-                .collect();
             let ids: Vec<String> = q.updates.iter().filter(|u| !u.item_id.starts_with("dot:")).map(|u| u.version_id.clone()).collect();
             let versions = if ids.is_empty() { Vec::new() } else { ctx.modrinth.versions_by_id(&ids)? };
-            let mut added = Vec::new();
-            let mut conflicts = Vec::new();
-            if !dot.is_empty() {
-                let index = crate::dotmods::fetch()?;
-                for id in &dot {
-                    added.extend(put_dot(ctx, &mut project, &index, id)?.added.into_iter().filter(|a| a["dependency"] == true));
+            let index = if ids.len() < q.updates.len() { Some(crate::dotmods::fetch()?) } else { None };
+            let (project, (added, conflicts)) = edit(ctx, &q.project_id, |project| {
+                // a Dot mod changes everywhere at once: its parts on both sides belong together
+                let dot: std::collections::BTreeSet<String> = (project.items.iter())
+                    .filter(|i| q.updates.iter().any(|u| u.item_id == i.id))
+                    .filter_map(|i| match &i.source {
+                        ItemSource::Dot { mod_id, .. } => Some(mod_id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let mut added = Vec::new();
+                let mut conflicts = Vec::new();
+                for (id, index) in dot.iter().zip(index.iter().cycle()) {
+                    added.extend(put_dot(ctx, project, index, id)?.added.into_iter().filter(|a| a["dependency"] == true));
                 }
-            }
-            for u in &q.updates {
-                let Some(v) = versions.iter().find(|v| v.id == u.version_id) else { continue };
-                let out = set_version(ctx, &mut project, &u.item_id, &u.target, v)?;
-                added.extend(out.added);
-                conflicts.extend(out.conflicts);
-            }
-            store.save(&project)?;
+                for u in &q.updates {
+                    let Some(v) = versions.iter().find(|v| v.id == u.version_id) else { continue };
+                    let out = set_version(ctx, project, &u.item_id, &u.target, v)?;
+                    added.extend(out.added);
+                    conflicts.extend(out.conflicts);
+                }
+                Ok(((added, conflicts), true))
+            })?;
             Ok(json!({ "project": project, "added": added, "conflicts": conflicts }))
         }
         "items.addLocal" => {
@@ -1949,25 +1985,18 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 target: String,
             }
             let q: Q = params(p)?;
-            let mut project = store.load(&q.project_id)?;
-            let dir = store.project_dir(&project.id)?;
+            let dir = store.project_dir(&q.project_id)?;
             // the license decides whether a patched copy may be published
-            let missing = project
-                .items
-                .iter_mut()
-                .find(|i| i.id == q.item_id)
-                .and_then(|i| match &mut i.source {
-                    ItemSource::Modrinth {
-                        project_id, license, ..
-                    } if license.is_none() => Some((project_id.clone(), license)),
+            let (project, ()) = edit(ctx, &q.project_id, |project| {
+                let missing = project.items.iter_mut().find(|i| i.id == q.item_id).and_then(|i| match &mut i.source {
+                    ItemSource::Modrinth { project_id, license, .. } if license.is_none() => Some((project_id.clone(), license)),
                     _ => None,
                 });
-            if let Some((id, slot)) = missing
-                && let Ok(mp) = ctx.modrinth.project(&id)
-            {
+                let Some((id, slot)) = missing else { return Ok(((), false)) };
+                let Ok(mp) = ctx.modrinth.project(&id) else { return Ok(((), false)) };
                 *slot = Some(mp.license.map_or_else(|| "unknown".to_owned(), |l| l.id));
-                store.save(&project)?;
-            }
+                Ok(((), true))
+            })?;
             let (item, placement) = crate::l10n::find(&project, &q.item_id, &q.target)?;
             let jar = crate::l10n::item_jar(&dir, item, placement)?;
             let info = crate::l10n::scan(&jar)?;
@@ -2279,7 +2308,12 @@ fn set_version(ctx: &Ctx, project: &mut Project, item_id: &str, target: &str, v:
 /// What the check needs to know from Modrinth, asked once and kept in the project: what files
 /// support (projects saved before the check) and what the modpack's mods need. `false`: no
 /// connection, the check works with what is there.
-fn ask_for_check(ctx: &Ctx, project: &mut Project) -> Result<bool> {
+fn ask_for_check(ctx: &Ctx, id: &str) -> Result<(Project, bool)> {
+    edit(ctx, id, |project| learn_for_check(ctx, project))
+}
+
+/// Whether there was a connection, and whether something was learned
+fn learn_for_check(ctx: &Ctx, project: &mut Project) -> Result<(bool, bool)> {
     let versions = |ids: &[String]| -> Result<Vec<modrinth::Version>> {
         let lists = ids.chunks(100).map(|ids| ctx.modrinth.versions_by_id(ids)).collect::<Result<Vec<_>>>()?;
         Ok(lists.into_iter().flatten().collect())
@@ -2306,10 +2340,7 @@ fn ask_for_check(ctx: &Ctx, project: &mut Project) -> Result<bool> {
             Err(_) => online = false,
         }
     }
-    if changed {
-        ctx.store.save(project)?;
-    }
-    Ok(online)
+    Ok((online, changed))
 }
 
 fn compatible_version(ctx: &Ctx, project: &Project, item_id: &str, target: &str) -> Result<modrinth::Version> {
@@ -3131,6 +3162,100 @@ mod tests {
         a.store.save_dist(&d).unwrap();
         let r = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
         assert_eq!((&r["ok"], &r["stale"]["kind"]), (&json!(false), &json!("published")), "{r}");
+    }
+
+    /// A mod that takes long to add and an edit made meanwhile: both stay
+    #[test]
+    fn slow_changes_keep_what_was_edited_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&ctx, "projects.create", single("lobby")).unwrap();
+        let mut tries = 0;
+        let (project, ()) = edit(&ctx, "lobby", |p| {
+            tries += 1;
+            if tries == 1 {
+                let mut other = ctx.store.load("lobby").unwrap();
+                other.description = "edited".into();
+                ctx.store.save(&other).unwrap();
+            }
+            p.version = "2".into();
+            Ok(((), true))
+        })
+        .unwrap();
+        assert_eq!((tries, project.description.as_str(), project.version.as_str()), (2, "edited", "2"));
+        assert_eq!(ctx.store.load("lobby").unwrap(), project);
+        // somebody who never stops editing is told, and nothing is lost
+        let mut n = 0;
+        let r = edit(&ctx, "lobby", |p| {
+            n += 1;
+            let mut other = ctx.store.load("lobby").unwrap();
+            other.description = format!("edit {n}");
+            ctx.store.save(&other).unwrap();
+            p.version = "3".into();
+            Ok(((), true))
+        });
+        assert!(r.is_err());
+        let now = ctx.store.load("lobby").unwrap();
+        assert_eq!((now.description, now.version), (format!("edit {n}"), "2".to_owned()));
+    }
+
+    /// One server hides a file that another sends openly; the Korean settings of a private plugin
+    /// are as private; a new file name keeps the translations; a look at the changes does not
+    /// touch the folder while a publish uses it
+    #[test]
+    fn private_and_open_copies_side_by_side() {
+        use std::sync::{Arc, Mutex};
+        let fake = Arc::new(Mutex::new(crate::hosting::tests::Fake { created: true, ..Default::default() }));
+        let base = crate::hosting::tests::serve(fake.clone(), "tok-1");
+        let tmp = tempfile::tempdir().unwrap();
+        let a = github_ctx(tmp.path().join("a"), &base);
+        call(&a, "github.setToken", json!({ "token": "tok-1" })).unwrap();
+        call(&a, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        for s in ["lobby", "wild"] {
+            call(&a, "projects.create", single(s)).unwrap();
+            call(&a, "items.addJar", json!({ "projectId": s, "fileName": "Paid-1.jar", "base64": jar("Paid", "1", 10) })).unwrap();
+        }
+        let mut d = call(&a, "dists.get", json!({ "distId": "dot" })).unwrap();
+        d["storage"] = json!({ "kind": "github", "owner": "o", "repo": "r" });
+        call(&a, "dists.save", json!({ "dist": d })).unwrap();
+        call(&a, "work.create", json!({ "repo": "w" })).unwrap();
+        call(&a, "work.set", json!({ "distId": "dot", "owner": "o", "repo": "w" })).unwrap();
+        call(&a, "items.setPrivate", json!({ "projectId": "lobby", "itemId": "local:jars/Paid-1.jar", "private": true })).unwrap();
+        // its text, translated
+        let target = a.store.load("lobby").unwrap().targets[0].id.clone();
+        let unit: crate::l10n::Unit = serde_json::from_value(json!({
+            "entry": "plugin.yml", "format": "yaml", "mode": "data", "out": "plugins/Paid/ko.yml", "strings": { "name": "유료" }
+        }))
+        .unwrap();
+        let dir = a.store.project_dir("lobby").unwrap();
+        crate::l10n::save(&a.store.load("lobby").unwrap(), &dir, "local:jars/Paid-1.jar", &target, unit).unwrap();
+
+        let r = call(&a, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let sha = crate::work::sha(&std::fs::read(dir.join("files/jars/Paid-1.jar")).unwrap());
+        {
+            let f = fake.lock().unwrap();
+            assert!(f.assets.contains_key(&sha), "the other server's manifest names the public copy");
+            let (text, work) = ("유료".as_bytes(), f.work.as_ref().unwrap());
+            let has = |m: &std::collections::HashMap<String, Vec<u8>>| m.values().any(|b| b.windows(text.len()).any(|w| w == text));
+            assert!(has(&work.assets) && !has(&f.assets) && !has(&f.files), "the translation is private too");
+        }
+
+        // a new file name: the translations follow
+        call(&a, "items.addJar", json!({ "projectId": "lobby", "fileName": "Paid-2.jar", "base64": jar("Paid", "2", 11) })).unwrap();
+        assert_eq!(crate::l10n::units(&dir, "local:jars/Paid-2.jar", &target).unwrap().len(), 1);
+        assert!(crate::l10n::units(&dir, "local:jars/Paid-1.jar", &target).unwrap().is_empty());
+
+        // while a publish runs
+        let local = a.store.dist_publish_dir(&a.store.load_dist("dot").unwrap()).unwrap().join("distribution.json");
+        std::fs::write(&local, r#"{"servers":[],"note":"being written"}"#).unwrap();
+        let busy = a.busy.lock().unwrap();
+        call(&a, "publish.preview", json!({ "distId": "dot" })).unwrap();
+        assert!(std::fs::read_to_string(&local).unwrap().contains("being written"));
+        drop(busy);
+        call(&a, "publish.preview", json!({ "distId": "dot" })).unwrap();
+        assert!(!std::fs::read_to_string(&local).unwrap().contains("being written"));
     }
 
     /// Public copies of a file marked private: only deleted once nothing published uses them

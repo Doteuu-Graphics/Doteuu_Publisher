@@ -15,6 +15,9 @@ use crate::dist::{DIST_FILE, Dist};
 use crate::error::{Error, Result, invalid, io};
 use crate::project::{Project, check_id};
 
+/// Two requests at once must not write the same file, nor save over each other unseen
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub const PROJECT_FILE: &str = "dot-project.json";
 pub const FILES_DIR: &str = "files";
 
@@ -132,6 +135,21 @@ impl Store {
     }
 
     pub fn save(&self, project: &Project) -> Result<()> {
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        self.write(project)
+    }
+
+    /// Saves `after` if the server is still as `before`: `false` when something else changed it
+    pub fn replace(&self, before: &Project, after: &Project) -> Result<bool> {
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        if self.load(&before.id)? != *before {
+            return Ok(false);
+        }
+        self.write(after)?;
+        Ok(true)
+    }
+
+    fn write(&self, project: &Project) -> Result<()> {
         project.validate()?;
         let dir = self.project_dir(&project.id)?;
         std::fs::create_dir_all(&dir).map_err(io("create folder", &dir))?;

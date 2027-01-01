@@ -61,7 +61,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn object_url(sha: &str) -> String {
+pub(crate) fn object_url(sha: &str) -> String {
     format!("objects/{}/{sha}", &sha[..2])
 }
 
@@ -165,7 +165,7 @@ fn entries(
         }
     }
     // localization: data files and the client language pack (crate::l10n)
-    for (target, path, bytes, name) in &l10n.data {
+    for crate::l10n::DataFile { target, path, bytes, name, private } in &l10n.data {
         let reserved = if target == CLIENT {
             client_reserved(path)
         } else {
@@ -179,7 +179,7 @@ fn entries(
                 target: target.clone(),
                 message: format!("{path}: {why}"),
             }),
-            None => out.push(own_entry(target, path, bytes.clone(), &format!("{name} 한국어"))),
+            None => out.push(Entry { private: *private, ..own_entry(target, path, bytes.clone(), &format!("{name} 한국어")) }),
         }
     }
     // Korean command names (crate::preload)
@@ -820,6 +820,10 @@ fn write_server(
     old: Option<Value>,
 ) -> std::result::Result<(Published, Value), PublishError> {
     let built = build(project, project_dir, created).map_err(PublishError::Problems)?;
+    // what the manifests name has to be in the work repository already
+    if built.private.iter().any(|(sha, _)| !project.private_files.ids.contains_key(sha)) {
+        return Err(PublishError::Failed(invalid("게시하는 동안 비공개 파일이 바뀌었어요. 다시 게시하세요.")));
+    }
     std::fs::create_dir_all(out).map_err(io("create folder", out))?;
 
     let mut written = 0;

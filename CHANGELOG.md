@@ -1,6 +1,6 @@
 # 변경 기록
 
-## 다음 판
+## 1.3.0
 
 - **내 필수 모드**: 어느 서버에나 늘 넣는 모드를 목록으로 두고 모드·플러그인 탭에서 한 번에 넣어요. 빠진 채로 게시하려고 하면 먼저 물어봐요. 목록은 모든 서버가 함께 쓰고, 서버마다 뺄 수도 있어요. 처음에는 caramelChat, AppleSkin, Not Enough Animations, 3D Skin Layers, Mouse Tweaks, Chat Heads, BetterF3, Chat Animation이 들어 있어요.
 - **프리로드**: 서버와 게임을 켜 보지 않고 모드·플러그인 파일 안을 읽어 미리 준비하는 탭이에요.

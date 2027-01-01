@@ -20,6 +20,7 @@ pub mod configs;
 pub mod diff;
 pub mod dist;
 pub mod error;
+pub mod essentials;
 pub mod export;
 pub mod github;
 pub mod hosting;

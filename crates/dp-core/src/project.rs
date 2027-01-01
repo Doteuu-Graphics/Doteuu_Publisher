@@ -71,6 +71,9 @@ pub struct Project {
     /// Seconds per slide (3–600); the launcher's default when unset
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slide_seconds: Option<u64>,
+    /// "내 필수 모드" this server does without (Modrinth project ids, crate::essentials)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without_essentials: Vec<String>,
 }
 
 /// A decoration image: a file in the project's `files/` (published with a hash) or a link to an
@@ -439,6 +442,7 @@ impl Project {
             allow_ip_address: false,
             no_server_list: false,
             game_options: Vec::new(),
+            without_essentials: Vec::new(),
             icon: None,
             banners: Vec::new(),
             slide_seconds: None,

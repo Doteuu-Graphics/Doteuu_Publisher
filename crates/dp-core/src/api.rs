@@ -96,6 +96,21 @@ struct ByDist {
 ///
 /// Stops with `stale` when another PC saved or published something this PC has not seen: publishing
 /// would bring back this PC's older servers. `force` is the admin saying so.
+/// Servers of a project that lack one of the admin's required mods
+fn missing_essentials(ctx: &Ctx, dist_id: &str) -> Result<Vec<Value>> {
+    let list = crate::essentials::list(&ctx.store)?;
+    let dist = ctx.store.load_dist(dist_id)?;
+    Ok(dist
+        .servers
+        .iter()
+        .filter_map(|id| ctx.store.load(id).ok())
+        .filter_map(|p| {
+            let missing = crate::essentials::missing(&p, &list);
+            (!missing.is_empty()).then(|| json!({ "server": p.id, "serverName": p.name, "missing": missing }))
+        })
+        .collect())
+}
+
 fn publish_run(ctx: &Ctx, dist_id: &str, force: bool) -> Result<Value> {
     let _busy = ctx.busy.lock().unwrap_or_else(|e| e.into_inner());
     struct Clear<'a>(&'a Ctx);
@@ -778,8 +793,17 @@ pub fn call(ctx: &Ctx, method: &str, p: Value) -> std::result::Result<Value, Val
                 dist_id: String,
                 #[serde(default)]
                 force: bool,
+                /// The admin saw which of their required mods are missing and publishes anyway
+                #[serde(default)]
+                without_essentials: bool,
             }
             let q: Q = params(p).map_err(|e| error_json(&e))?;
+            if !q.without_essentials {
+                let missing = missing_essentials(ctx, &q.dist_id).map_err(|e| error_json(&e))?;
+                if !missing.is_empty() {
+                    return Ok(json!({ "ok": false, "problems": [], "essentials": missing }));
+                }
+            }
             publish_run(ctx, &q.dist_id, q.force).map_err(|e| error_json(&e))
         }
         _ => dispatch(ctx, method, p).map_err(|e| error_json(&e)),
@@ -1250,7 +1274,7 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                     compat.push(json!({ "server": id, "serverName": project.name, "errors": errors }));
                 }
             }
-            Ok(json!({ "changes": changes, "compat": compat }))
+            Ok(json!({ "changes": changes, "compat": compat, "essentials": missing_essentials(ctx, &q.dist_id)? }))
         }
         "publish.history" => {
             let q: ByDist = params(p)?;
@@ -1356,6 +1380,47 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 .collect::<Vec<_>>()))
         }
         "modpack.inspect" | "modpack.create" | "modpack.put" | "modpack.remove" | "modpack.files" | "modpack.choose" => modpack_call(ctx, method, p),
+        // the list, and how a server stands with each (with a `projectId`)
+        "essentials.list" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: Option<String>,
+            }
+            let q: Q = params(p)?;
+            let list = crate::essentials::list(store)?;
+            let states = match q.project_id {
+                Some(id) => crate::essentials::states(&store.load(&id)?, &list),
+                None => Vec::new(),
+            };
+            let states: serde_json::Map<String, Value> = states.into_iter().map(|(e, s)| (e.id, json!(s))).collect();
+            Ok(json!({ "list": list, "states": states }))
+        }
+        "essentials.save" => {
+            #[derive(Deserialize)]
+            struct Q {
+                list: Vec<crate::essentials::Essential>,
+            }
+            let q: Q = params(p)?;
+            Ok(to(&crate::essentials::save(store, q.list)?))
+        }
+        "essentials.without" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                ids: Vec<String>,
+                without: bool,
+            }
+            let q: Q = params(p)?;
+            let mut project = store.load(&q.project_id)?;
+            project.without_essentials.retain(|id| !q.ids.contains(id));
+            if q.without {
+                project.without_essentials.extend(q.ids);
+            }
+            store.save(&project)?;
+            Ok(to(&project))
+        }
         "items.addModrinth" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -2112,6 +2177,29 @@ mod tests {
         ctx
     }
 
+    /// A required mod that is missing stops the publish once; "without it" is remembered per server
+    #[test]
+    fn publishing_asks_about_missing_required_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        // no mod loader: nothing to ask
+        call(&ctx, "projects.create", single("plain")).unwrap();
+        assert_eq!(call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+        let mut p = single("mod");
+        p["loader"] = json!({ "type": "fabric", "version": "0.20.1" });
+        call(&ctx, "projects.create", p).unwrap();
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        assert_eq!(r["ok"], false);
+        assert_eq!((r["essentials"][0]["server"].as_str(), r["essentials"][0]["missing"].as_array().unwrap().len()), (Some("mod"), 8));
+        assert_eq!(call(&ctx, "publish.run", json!({ "distId": "dot", "withoutEssentials": true })).unwrap()["ok"], true);
+        let ids: Vec<Value> = r["essentials"][0]["missing"].as_array().unwrap().iter().map(|e| e["id"].clone()).collect();
+        call(&ctx, "essentials.without", json!({ "projectId": "mod", "ids": ids, "without": true })).unwrap();
+        assert_eq!(call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap()["ok"], true);
+        let l = call(&ctx, "essentials.list", json!({ "projectId": "mod" })).unwrap();
+        assert_eq!(l["states"]["M4vJe1FJ"], "without");
+    }
+
     /// Publishing a server with a modpack: every file by reference, nothing of the pack copied
     #[test]
     fn a_modpack_is_published_by_reference() {
@@ -2129,12 +2217,12 @@ mod tests {
         assert_eq!((project.minecraft.as_str(), project.loader.as_ref().unwrap().version.as_str()), ("1.21.1", "0.17.2"));
         ctx.store.save(&project).unwrap();
         // without the list on this PC publishing says what to do
-        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot", "withoutEssentials": true })).unwrap();
         assert_eq!(r["ok"], false);
         modpack::save_listing(&ctx.store.project_dir("cob").unwrap(), Some(&listing)).unwrap();
         let r = call(&ctx, "modpack.choose", json!({ "projectId": "cob", "key": "AANobbMI", "side": "none" })).unwrap();
         assert_eq!(r["project"]["modpack"]["choices"]["AANobbMI"], "none");
-        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot", "withoutEssentials": true })).unwrap();
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["published"]["servers"][0]["objectsWritten"], 0);
         let dir = std::path::PathBuf::from(r["published"]["dir"].as_str().unwrap());
@@ -2361,7 +2449,7 @@ mod tests {
         );
 
         // one distribution.json with both servers, in project order
-        let r = call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        let r = call(&ctx, "publish.run", json!({ "distId": "dot", "withoutEssentials": true })).unwrap();
         // the progress line is only there while a publish runs
         assert_eq!(call(&ctx, "publish.progress", json!({})).unwrap()["text"], Value::Null);
         assert_eq!(r["ok"], true, "{r}");
@@ -2378,7 +2466,7 @@ mod tests {
         call(&ctx, "dists.save", json!({ "dist": d.clone() })).unwrap();
         d["servers"] = json!(["survival", "stranger"]);
         assert!(call(&ctx, "dists.save", json!({ "dist": d })).is_err());
-        call(&ctx, "publish.run", json!({ "distId": "dot" })).unwrap();
+        call(&ctx, "publish.run", json!({ "distId": "dot", "withoutEssentials": true })).unwrap();
         let doc: Value = serde_json::from_slice(&std::fs::read(out.join("distribution.json")).unwrap()).unwrap();
         assert_eq!(doc["servers"].as_array().unwrap().len(), 1);
 

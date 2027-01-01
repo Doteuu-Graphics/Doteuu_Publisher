@@ -1,6 +1,7 @@
 <script lang="ts">
   import { call, CLIENT, formatSize, modLoaderOf, openUrl, targetName, type Item, type Project, type VersionChoice } from '../lib/api';
   import { app } from '../lib/state.svelte';
+  import EssentialsPanel from './EssentialsPanel.svelte';
   import ModpackPanel from './ModpackPanel.svelte';
   import ModpackPicker from './ModpackPicker.svelte';
   import ModrinthBrowser from './ModrinthBrowser.svelte';
@@ -353,6 +354,13 @@
 </div>
 
 {#each messages as m}<div class="note {m.tone} msg">{m.text}</div>{/each}
+
+<EssentialsPanel
+  ondone={(list) => {
+    messages = list;
+    check();
+  }}
+/>
 
 {#if p.modpack}<ModpackPanel onchangeversion={() => (packing = true)} onchanged={check} />{/if}
 

@@ -1,7 +1,9 @@
 <script lang="ts">
   // 프로젝트 게시: 모든 서버의 명세 + 공지 + distribution.json 하나
   import { onMount } from 'svelte';
+  import { addMods, type Message } from '../lib/addmods';
   import { call, saveText, type DistProblem, type DistPublished, type Uploaded } from '../lib/api';
+  import type { MissingEssentials } from '../lib/essentials';
   import { app } from '../lib/state.svelte';
   import { when, work } from '../lib/work.svelte';
 
@@ -40,12 +42,31 @@
   let openHistory = $state<number | null>(null);
   let cleanupInfo = $state<{ count: number; bytes: number } | null>(null);
   let confirmCompat = $state(false);
+  /** 서버마다 빠진 내 필수 모드 */
+  let essentials = $state<MissingEssentials[]>([]);
+  let askEssentials = $state(false);
+  let essentialStep = $state('');
+  let essentialMessages = $state<Message[]>([]);
+
+  async function addEssentials(s: MissingEssentials) {
+    essentialMessages = [];
+    const r = await addMods(s.server, s.missing, (t) => (essentialStep = t));
+    essentialMessages = r.messages;
+    await app.loadList();
+    await loadPreview();
+  }
+  async function withoutEssentials(s: MissingEssentials) {
+    await app.run(() => call('essentials.without', { projectId: s.server, ids: s.missing.map((e) => e.id), without: true }));
+    await loadPreview();
+  }
 
   async function loadPreview() {
     try {
-      const r = await call<{ changes: ServerDiff[]; compat: typeof compat }>('publish.preview', { distId: d.id });
+      const r = await call<{ changes: ServerDiff[]; compat: typeof compat; essentials: MissingEssentials[] }>('publish.preview', { distId: d.id });
       preview = r.changes;
       compat = r.compat;
+      essentials = r.essentials;
+      if (!essentials.length) askEssentials = false;
     } catch {
       preview = null;
     }
@@ -104,7 +125,7 @@
     if (r) exposed = 0;
   }
 
-  async function publish(force = false) {
+  async function publish(force = false, withoutEssentials = false) {
     if (force && !confirm('이 PC의 내용으로 게시할까요?\n다른 PC에서 바꾼 것은 배포와 작업 저장소에서 사라져요.')) return;
     stale = null;
     workError = '';
@@ -120,15 +141,16 @@
       }
     }, 700);
     const r = await app.run(() =>
-      call<{ ok: boolean; problems?: DistProblem[]; published?: DistPublished; uploaded?: Uploaded; changes?: ServerDiff[]; stale?: NonNullable<typeof stale>; exposed?: number; work?: { error?: string } }>(
+      call<{ ok: boolean; problems?: DistProblem[]; published?: DistPublished; uploaded?: Uploaded; changes?: ServerDiff[]; stale?: NonNullable<typeof stale>; exposed?: number; work?: { error?: string }; essentials?: MissingEssentials[] }>(
         'publish.run',
-        { distId: d.id, force },
+        { distId: d.id, force, withoutEssentials },
       ),
     );
     clearInterval(timer);
     progressText = null;
     publishing = false;
     if (!r) return;
+    askEssentials = !!r.essentials?.length;
     if (r.ok) {
       result = r.published!;
       uploaded = r.uploaded ?? null;
@@ -143,6 +165,7 @@
       loadCleanup();
     } else {
       problems = r.problems ?? [];
+      essentials = r.essentials ?? essentials;
       stale = r.stale ?? null;
       if (stale?.kind === 'work') void work.refresh(d.id);
     }
@@ -195,7 +218,7 @@
         다른 PC에서 {stale.at ? `${when(stale.at)}에 ` : ''}게시한 더 새 배포가 있어서 게시하지 않았어요. 이대로 게시하면 그때 바꾼 서버·모드가 예전 것으로 돌아가요. 그 PC에서 작업 저장소에 저장한 뒤 여기서 받으세요.
       {/if}
     </span>
-    <button class="ghost danger" onclick={() => publish(true)} disabled={app.busy}>그래도 게시</button>
+    <button class="ghost danger" onclick={() => publish(true, true)} disabled={app.busy}>그래도 게시</button>
   </div>
 {/if}
 {#if exposed > 0}
@@ -236,6 +259,30 @@
     {/each}
   </div>
 {/snippet}
+
+{#if essentials.length > 0 && !result}
+  <div class="section-title">{askEssentials ? '게시하기 전에 확인해 주세요' : '빠진 필수 모드'}</div>
+  <div class="rows">
+    {#each essentials as s (s.server)}
+      <div class="item-row lack">
+        <div class="text">
+          <span class="title">{s.serverName} <span class="muted small">{s.missing.length}개</span></span>
+          <span class="desc wrap">{s.missing.map((e) => e.title).join(', ')}</span>
+        </div>
+        <button class="primary" onclick={() => addEssentials(s)} disabled={app.busy || !!essentialStep}>넣기</button>
+        <button class="ghost" onclick={() => withoutEssentials(s)} disabled={app.busy || !!essentialStep} title="다음부터 이 서버에서는 묻지 않아요">이 서버는 제외</button>
+      </div>
+    {/each}
+  </div>
+  {#if essentialStep}<p class="muted small foot">{essentialStep}…</p>{/if}
+  {#if askEssentials}
+    <div class="note warn gap row">
+      <span class="grow">내 필수 모드가 빠진 서버가 있어서 아직 게시하지 않았어요. 넣고 다시 게시할까요, 이대로 게시할까요?</span>
+      <button onclick={() => publish(false, true)} disabled={app.busy || !!essentialStep}>이대로 게시</button>
+    </div>
+  {/if}
+{/if}
+{#each essentialMessages as m}<div class="note {m.tone} gap">{m.text}</div>{/each}
 
 {#if compat.length > 0 && !result}
   <div class="note warn gap row">
@@ -377,6 +424,9 @@
     font-size: 13px;
     white-space: normal;
     word-break: break-all;
+  }
+  .wrap {
+    white-space: normal;
   }
   .gap {
     margin-top: 8px;

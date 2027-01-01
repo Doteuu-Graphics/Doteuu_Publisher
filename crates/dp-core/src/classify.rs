@@ -79,7 +79,7 @@ pub fn best<'a>(versions: &'a [Version], loaders: &[&str]) -> Option<&'a Version
 }
 
 /// Where an admin wants a mod, whatever Modrinth says about its sides
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
     /// Players and every server that can run it

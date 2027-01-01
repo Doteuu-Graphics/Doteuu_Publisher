@@ -1,17 +1,11 @@
 <script lang="ts">
   // 추천 모드: 고른 것을 한 번에 넣는다. 이미 있거나 모드팩이 가져오는 것은 고를 수 없다.
-  import { call, openUrl, type Project } from '../lib/api';
+  import { addMods, type Message } from '../lib/addmods';
+  import { openUrl } from '../lib/api';
   import { RECOMMENDED, type Recommended } from '../lib/recommended';
   import { app } from '../lib/state.svelte';
 
-  interface Result {
-    project?: Project;
-    added?: { name: string; dependency: boolean }[];
-    skipped?: { name: string; reason: string }[];
-    conflicts?: { name: string; with: string }[];
-    needsConfirm?: boolean;
-  }
-  let { ondone, onclose }: { ondone: (messages: { tone: 'ok' | 'warn'; text: string }[]) => void; onclose: () => void } = $props();
+  let { ondone, onclose }: { ondone: (messages: Message[]) => void; onclose: () => void } = $props();
 
   const p = $derived(app.current!);
   const all = RECOMMENDED.flatMap((g) => g.mods);
@@ -27,27 +21,9 @@
   const chosen = $derived(all.filter((m) => picked[m.id] && !present(m)));
 
   async function add() {
-    const list = [...chosen];
-    const names: string[] = [];
-    const messages: { tone: 'ok' | 'warn'; text: string }[] = [];
-    for (const [i, m] of list.entries()) {
-      step = `${m.title} 넣는 중 (${i + 1}/${list.length})`;
-      try {
-        const r = await call<Result>('items.addModrinth', { projectId: p.id, modrinthId: m.id, place: m.place ?? null });
-        if (r.needsConfirm) {
-          messages.push({ tone: 'warn', text: `${m.title}: ${(r.conflicts ?? []).map((c) => c.with).join(', ')}와(과) 함께 쓸 수 없다고 해서 넣지 않았어요.` });
-          continue;
-        }
-        if (r.project) app.replace(r.project);
-        names.push(...(r.added ?? []).map((a) => a.name));
-        for (const s of r.skipped ?? []) messages.push({ tone: 'warn', text: `${s.name}: ${s.reason}` });
-      } catch (e) {
-        messages.push({ tone: 'warn', text: `${m.title}: ${e instanceof Error ? e.message : String(e)}` });
-      }
-    }
-    step = '';
-    if (names.length) messages.unshift({ tone: 'ok', text: `넣었어요: ${names.join(', ')}` });
-    ondone(messages);
+    const r = await addMods(p.id, [...chosen], (t) => (step = t));
+    if (r.project) app.replace(r.project);
+    ondone(r.messages);
   }
 </script>
 

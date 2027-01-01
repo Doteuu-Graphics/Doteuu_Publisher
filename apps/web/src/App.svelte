@@ -80,7 +80,7 @@
           <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
         </svg>
       </button>
-      <button class="account" class:active={app.view === 'account'} onclick={() => (app.view = app.view === 'account' ? 'dashboard' : 'account')}>
+      <button class="account" aria-label="계정" class:active={app.view === 'account'} onclick={() => (app.view = app.view === 'account' ? 'dashboard' : 'account')}>
         <span class="avatar">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" /></svg>
         </span>
@@ -214,6 +214,50 @@
     color: var(--muted);
     padding: 7px 16px;
     border-radius: 10px;
+    white-space: nowrap;
+    flex: none;
+  }
+  /* 탭 8개가 가장 좁은 창(900)에서도 한 줄에 들어간다 */
+  @media (max-width: 1260px) {
+    .topbar {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 10px;
+    }
+    .tabs {
+      justify-content: center;
+      gap: 2px;
+    }
+    .tab {
+      padding: 7px 10px;
+    }
+  }
+  @media (max-width: 1110px) {
+    .tabs {
+      gap: 0;
+    }
+    .tab {
+      padding: 7px 6px;
+      font-size: 13px;
+    }
+  }
+  @media (max-width: 1000px) {
+    .topbar {
+      padding-left: 14px;
+      gap: 6px;
+    }
+    .brand :global(.wordmark) {
+      width: 125px;
+      height: 20px;
+    }
+    .tab {
+      padding: 7px 5px;
+    }
+    .account > span:last-child {
+      display: none;
+    }
+    .right .account {
+      padding-right: 6px;
+    }
   }
   .tab:hover:not(:disabled) {
     background: var(--glass);

@@ -531,8 +531,12 @@
   }
   .toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+  }
+  .toolbar button {
+    white-space: nowrap;
   }
   .issue .chip {
     width: 42px;

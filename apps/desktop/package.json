@@ -2,7 +2,7 @@
   "name": "@dp/desktop",
   "license": "GPL-3.0-only",
   "private": true,
-  "version": "1.5.2",
+  "version": "1.5.3",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

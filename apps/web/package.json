@@ -2,7 +2,7 @@
   "name": "@dp/web",
   "license": "GPL-3.0-only",
   "private": true,
-  "version": "1.5.4",
+  "version": "1.5.5",
   "type": "module",
   "scripts": {
     "dev": "vite",

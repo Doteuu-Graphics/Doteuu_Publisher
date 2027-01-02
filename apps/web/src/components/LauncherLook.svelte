@@ -4,6 +4,7 @@
   // 링크(이미지 호스팅 주소)는 그대로 적혀 그 이미지를 바꾸면 런처에도 바로 바뀌어요.
   import { onMount } from 'svelte';
   import { call, type ImageSource, type Project } from '../lib/api';
+  import { fileImage, putFile } from '../lib/images';
   import { app } from '../lib/state.svelte';
 
   const p = $derived(app.current!);
@@ -58,13 +59,8 @@
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
-    const buf = new Uint8Array(await file.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-    const safe = file.name.replace(/[^A-Za-z0-9._-]+/g, '_');
-    const path = `launcher/${safe}`;
-    const r = await app.run(() => call<{ path: string }>('files.put', { projectId: p.id, path, base64: btoa(bin) }));
-    if (!r) return;
+    const path = await app.run(() => putFile(p.id, file));
+    if (!path) return;
     await loadFiles();
     const moving = /\.(mp4|webm|mov|m4v|mkv)$/i.test(path) || (/\.gif$/i.test(path) && file.size > 8 * 1048576);
     if (moving) {
@@ -138,7 +134,10 @@
 {/if}
 <div class="group">
   <div class="item-row">
-    {#if isLink(p.icon)}<img class="icon" src={p.icon.url} alt="" />{:else}<span class="icon empty-icon">{p.name.slice(0, 1)}</span>{/if}
+    {#if isLink(p.icon)}<img class="icon" src={p.icon.url} alt="" />
+    {:else if p.icon?.kind === 'file'}
+      {#await fileImage(p.id, p.icon.path)}<span class="icon empty-icon"></span>{:then url}<img class="icon" src={url} alt="" />{:catch}<span class="icon empty-icon">?</span>{/await}
+    {:else}<span class="icon empty-icon">{p.name.slice(0, 1)}</span>{/if}
     <div class="text"><span class="title">서버 아이콘</span><span class="desc">정사각형 이미지</span></div>
     <select
       value={p.icon ? (p.icon.kind === 'file' ? p.icon.path : 'link') : ''}
@@ -183,7 +182,10 @@
     <div class="strip">
       {#each p.banners ?? [] as b, i}
         <div class="tile" title={label(b)}>
-          {#if b.kind === 'link'}<img src={b.url} alt="" />{:else}<span class="fname">{b.path}</span>{/if}
+          {#if b.kind === 'link'}<img src={b.url} alt="" />
+          {:else}
+            {#await fileImage(p.id, b.path)}<span class="fname">{b.path}</span>{:then url}<img src={url} alt="" />{:catch}<span class="fname">{b.path}</span>{/await}
+          {/if}
           <div class="tools">
             <button onclick={() => move(i, -1)} disabled={i === 0} title="앞으로">‹</button>
             <button onclick={() => move(i, 1)} disabled={i === (p.banners?.length ?? 0) - 1} title="뒤로">›</button>

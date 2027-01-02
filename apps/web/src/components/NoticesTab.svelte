@@ -2,6 +2,7 @@
   // 이 서버의 런처 공지. 저장·삭제하면 프로젝트의 저장소에 바로 올린다 (공지만, 릴리스 없이).
   import { onMount } from 'svelte';
   import { call, type ImageSource, type Notice, type NoticeSync } from '../lib/api';
+  import { fileImage, putFile } from '../lib/images';
   import { app } from '../lib/state.svelte';
   import { linkClicks, markdown } from '../lib/markdown';
 
@@ -23,8 +24,18 @@
 
   // 최신순 (고정은 위)
   const sorted = $derived(
-    [...items].sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.publishedAt > a.publishedAt ? 1 : -1)),
+    [...items].sort((a, b) => Number(b.pinned) - Number(a.pinned) || Date.parse(b.publishedAt) - Date.parse(a.publishedAt)),
   );
+
+  /** 이 PC의 지금 시각. 런처는 적힌 시각을 그대로 보여 주므로 UTC(…Z)로 적지 않는다 */
+  function localNow(): string {
+    const d = new Date();
+    const two = (n: number) => String(Math.trunc(n)).padStart(2, '0');
+    const off = -d.getTimezoneOffset();
+    const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+    const zone = `${off < 0 ? '-' : '+'}${two(Math.abs(off) / 60)}:${two(Math.abs(off) % 60)}`;
+    return `${day}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}${zone}`;
+  }
 
   function blank(): Notice {
     return { id: '', title: '', publishedAt: '', summary: '', pinned: false, body: '' };
@@ -48,11 +59,12 @@
 
   async function save() {
     if (!editing) return;
-    const isNew = !editing.id;
+    const notice = $state.snapshot(editing) as Notice;
+    const isNew = !notice.id;
     const r = await app.run(() =>
       call<{ notices: { items: Notice[] }; saved: Notice; sync: NoticeSync }>('notices.save', {
         projectId: p.id,
-        notice: $state.snapshot(editing),
+        notice: { ...notice, publishedAt: notice.publishedAt || localNow() },
       }),
     );
     if (!r) return;
@@ -79,11 +91,39 @@
         : ({ kind: 'file', path: value } as ImageSource);
   }
 
+  let bodyBox = $state<HTMLTextAreaElement>();
+
+  /** 고른 그림을 files/launcher/에 넣고, 본문의 커서 자리에 적는다 */
+  async function addPicture(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !editing) return;
+    if (file.size > 8 * 1048576) {
+      result = { tone: 'warn', text: '그림은 8MB까지 넣을 수 있어요.' };
+      return;
+    }
+    const path = await app.run(() => putFile(p.id, file));
+    if (!path || !editing) return;
+    if (!images.includes(path)) images = [...images, path];
+    const at = bodyBox?.selectionStart ?? editing.body.length;
+    const before = editing.body.slice(0, at).trimEnd();
+    const after = editing.body.slice(at).trimStart();
+    editing.body = `${before}${before ? '\n\n' : ''}![그림 설명](${path})\n${after ? `\n${after}` : ''}`;
+  }
+
+  /** 미리 보기에서 files/ 그림을 불러온다 */
+  function pictures(node: HTMLElement) {
+    for (const img of node.querySelectorAll('img')) {
+      const path = img.getAttribute('src') ?? '';
+      if (path && !/^[a-z]+:/i.test(path)) fileImage(p.id, decodeURI(path)).then((url) => (img.src = url), () => {});
+    }
+  }
+
   const when = (v: string) => {
     const d = new Date(v);
     return Number.isNaN(d.getTime()) ? v : d.toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
   };
-  const thumbUrl = (n: Notice) => (n.image?.kind === 'link' ? n.image.url : null);
 </script>
 
 {#if result}<div class="note {result.tone} top">{result.text}</div>{/if}
@@ -102,7 +142,10 @@
       <input class="wide" bind:value={editing.summary} maxlength="300" placeholder="선택" />
     </div>
     <div class="item-row">
-      {#if editing.image?.kind === 'link'}<img class="thumb" src={editing.image.url} alt="" />{/if}
+      {#if editing.image?.kind === 'link'}<img class="thumb" src={editing.image.url} alt="" />
+      {:else if editing.image}
+        {#await fileImage(p.id, editing.image.path) then url}<img class="thumb" src={url} alt="" />{:catch}<span class="thumb blank"></span>{/await}
+      {/if}
       <div class="text"><span class="title">썸네일</span><span class="desc">16:9 이미지 · files 폴더 또는 링크</span></div>
       <select
         value={editing.image ? (editing.image.kind === 'file' ? editing.image.path : 'link') : ''}
@@ -124,14 +167,21 @@
     <div class="row tabs">
       <button class:on={!preview} onclick={() => (preview = false)}>쓰기</button>
       <button class:on={preview} onclick={() => (preview = true)}>미리 보기</button>
+      <span class="grow"></span>
+      {#if !preview}
+        <label class="pick" title="PNG·JPEG·WebP·GIF, 8MB까지. 공지와 함께 올라가요. 런처에서는 가로 436, 세로 280 크기로 보여요.">
+          그림 넣기
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onchange={addPicture} />
+        </label>
+      {/if}
     </div>
     {#if preview}
       <div class="item-row body preview">
-        <div class="md" onclick={linkClicks} role="presentation">{@html markdown(editing.body || '_본문이 비어 있어요._')}</div>
+        <div class="md" use:pictures onclick={linkClicks} role="presentation">{@html markdown(editing.body || '_본문이 비어 있어요._')}</div>
       </div>
     {:else}
     <div class="item-row body">
-      <textarea bind:value={editing.body} rows="14" placeholder={'본문 (마크다운)\n\n# 제목\n내용, **굵게**, [링크](https://…), 유튜브 주소 한 줄이면 영상'}></textarea>
+      <textarea bind:this={bodyBox} bind:value={editing.body} rows="14" placeholder={'본문 (마크다운)\n\n# 제목\n내용, **굵게**, [링크](https://…), 유튜브 주소 한 줄이면 영상'}></textarea>
     </div>
     {/if}
   </div>
@@ -159,7 +209,10 @@
     {#each sorted as n (n.id)}
       <div class="item-row">
         <button class="open" onclick={() => ((editing = $state.snapshot(n) as Notice), (result = null))}>
-          {#if thumbUrl(n)}<img class="thumb" src={thumbUrl(n)} alt="" />{:else}<span class="thumb blank"></span>{/if}
+          {#if n.image?.kind === 'link'}<img class="thumb" src={n.image.url} alt="" />
+          {:else if n.image}
+            {#await fileImage(p.id, n.image.path)}<span class="thumb blank"></span>{:then url}<img class="thumb" src={url} alt="" />{:catch}<span class="thumb blank"></span>{/await}
+          {:else}<span class="thumb blank"></span>{/if}
           <span class="text">
             <span class="title">{n.title}</span>
             <span class="desc">{when(n.publishedAt)}{n.summary ? ` · ${n.summary}` : ''}</span>
@@ -228,6 +281,24 @@
   }
   .tabs button.on {
     background: var(--glass-strong, rgba(127, 127, 127, 0.18));
+  }
+  .pick {
+    position: relative;
+    overflow: hidden;
+    padding: 4px 12px;
+    border-radius: 99px;
+    background: var(--glass);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .pick:hover {
+    background: var(--glass-strong);
+  }
+  .pick input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
   }
   .preview .md {
     width: 100%;

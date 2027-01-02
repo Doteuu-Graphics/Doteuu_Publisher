@@ -1938,6 +1938,30 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             let size = crate::media::to_animated_webp(&ffmpeg, &files.join(&q.path), &files.join(&out_path), q.usage)?;
             Ok(json!({ "path": out_path, "size": size }))
         }
+        "files.image" => {
+            // a picture in files/, to show on the screen
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Q {
+                project_id: String,
+                path: String,
+            }
+            let q: Q = params(p)?;
+            crate::check::check_path(&q.path).map_err(invalid)?;
+            let file = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR).join(&q.path);
+            let bytes = std::fs::read(&file).map_err(crate::error::io("read", &file))?;
+            let mime = match crate::media::image_kind(&bytes) {
+                _ if bytes.len() > 16 * 1024 * 1024 => return Err(invalid("이미지가 너무 커요")),
+                Some(crate::media::ImageKind::Png) => "image/png",
+                Some(crate::media::ImageKind::Jpeg) => "image/jpeg",
+                Some(crate::media::ImageKind::Webp) => "image/webp",
+                Some(crate::media::ImageKind::Gif) => "image/gif",
+                None => return Err(invalid("이미지 파일이 아니에요")),
+            };
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            Ok(json!(format!("data:{mime};base64,{data}")))
+        }
         "files.list" => {
             let q: ById = params(p)?;
             let dir = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR);

@@ -15,13 +15,16 @@ export function fileImage(projectId: string, path: string): Promise<string> {
   return url;
 }
 
-/** 화면에서 고른 파일을 files/launcher/ 폴더에 넣고 그 경로를 돌려준다 */
-export async function putFile(projectId: string, file: File): Promise<string> {
+/**
+ * 화면에서 고른 파일을 files/launcher/ 폴더에 넣고 그 경로를 돌려준다.
+ * keepBoth: 이름이 같은 다른 파일이 있으면 덮지 않고 새 이름(-2, -3…)으로 넣는다
+ */
+export async function putFile(projectId: string, file: File, keepBoth = false): Promise<string> {
   const buf = new Uint8Array(await file.arrayBuffer());
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  const path = `launcher/${file.name.replace(/[^\p{L}\p{N}._-]+/gu, '_')}`;
-  await call('files.put', { projectId, path, base64: btoa(bin) });
+  const name = `launcher/${file.name.replace(/[^\p{L}\p{N}._-]+/gu, '_')}`;
+  const { path } = await call<{ path: string }>('files.put', { projectId, path: name, base64: btoa(bin), keepBoth });
   shown.delete(`${projectId}/${path}`);
   return path;
 }

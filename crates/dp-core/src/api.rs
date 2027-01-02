@@ -1887,6 +1887,9 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
                 project_id: String,
                 path: String,
                 base64: String,
+                /// Another file already has this name: store this one beside it, not over it
+                #[serde(default)]
+                keep_both: bool,
             }
             let q: Q = params(p)?;
             crate::check::check_path(&q.path).map_err(invalid)?;
@@ -1897,12 +1900,14 @@ fn dispatch(ctx: &Ctx, method: &str, p: Value) -> Result<Value> {
             if bytes.len() > 200 * 1024 * 1024 {
                 return Err(invalid("200MB보다 작은 파일만 넣을 수 있어요"));
             }
-            let target = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR).join(&q.path);
+            let files = store.project_dir(&q.project_id)?.join(crate::store::FILES_DIR);
+            let path = if q.keep_both { free_path(&files, &q.path, &bytes) } else { q.path };
+            let target = files.join(&path);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(crate::error::io("create folder", parent))?;
             }
             std::fs::write(&target, &bytes).map_err(crate::error::io("write", &target))?;
-            Ok(json!({ "path": q.path, "size": bytes.len() }))
+            Ok(json!({ "path": path, "size": bytes.len() }))
         }
         "media.status" => Ok(json!({
             "ffmpeg": crate::media::find_ffmpeg(store.root()).map(|p| p.display().to_string()),
@@ -2435,9 +2440,53 @@ fn to<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).expect("serializes")
 }
 
+/// `path`, or `name-2.ext`, `name-3.ext`… when a file with other contents already has that name
+fn free_path(files: &std::path::Path, path: &str, bytes: &[u8]) -> String {
+    let (dir, name) = path.rsplit_once('/').map_or((String::new(), path), |(d, n)| (format!("{d}/"), n));
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let usable = |p: &str| match std::fs::read(files.join(p)) {
+        Ok(there) => there == bytes,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut candidate = path.to_owned();
+    let mut n = 2;
+    while !usable(&candidate) {
+        candidate = format!("{dir}{stem}-{n}{ext}");
+        n += 1;
+    }
+    candidate
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two notices may use pictures that are both called `thumb.png`
+    #[test]
+    fn a_picture_with_a_taken_name_is_stored_beside_the_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Store::at(tmp.path().to_path_buf()));
+        call(&ctx, "dists.create", json!({ "id": "dot", "name": "Dot" })).unwrap();
+        call(&ctx, "projects.create", single("s")).unwrap();
+        let put = |data: &str, keep: bool| {
+            let q = json!({ "projectId": "s", "path": "launcher/thumb.png", "base64": data, "keepBoth": keep });
+            call(&ctx, "files.put", q).unwrap()["path"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(put("QUFB", true), "launcher/thumb.png");
+        // the same picture again needs no second copy
+        assert_eq!(put("QUFB", true), "launcher/thumb.png");
+        assert_eq!(put("QkJC", true), "launcher/thumb-2.png");
+        assert_eq!(put("Q0ND", true), "launcher/thumb-3.png");
+        assert_eq!(put("QkJC", true), "launcher/thumb-2.png");
+        // without it the file is replaced, as for the server icon
+        assert_eq!(put("RERE", false), "launcher/thumb.png");
+        let files = Store::at(tmp.path().to_path_buf()).project_dir("s").unwrap().join(crate::store::FILES_DIR);
+        assert_eq!(std::fs::read(files.join("launcher/thumb.png")).unwrap(), b"DDD");
+        assert_eq!(std::fs::read(files.join("launcher/thumb-2.png")).unwrap(), b"BBB");
+    }
 
     fn single(id: &str) -> Value {
         json!({

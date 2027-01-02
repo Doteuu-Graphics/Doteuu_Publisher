@@ -19,7 +19,7 @@
     const r = await app.run(() => call<{ items: Notice[] }>('notices.list', { projectId: p.id }));
     items = r?.items ?? [];
     const f = await app.run(() => call<{ entries: { path: string; dir: boolean }[] }>('files.list', { projectId: p.id }));
-    images = (f?.entries ?? []).filter((e) => !e.dir && /\.(png|jpe?g|webp)$/i.test(e.path)).map((e) => e.path);
+    images = (f?.entries ?? []).filter((e) => !e.dir && /\.(png|jpe?g|webp|gif)$/i.test(e.path)).map((e) => e.path);
   });
 
   // 최신순 (고정은 위)
@@ -93,19 +93,33 @@
 
   let bodyBox = $state<HTMLTextAreaElement>();
 
-  /** 고른 그림을 files/launcher/에 넣고, 본문의 커서 자리에 적는다 */
-  async function addPicture(e: Event) {
+  /** 이 PC에서 고른 그림을 files/launcher/에 넣고 그 경로를 돌려준다. 다른 공지가 쓰는 같은 이름의 그림은 덮지 않는다 */
+  async function takePicture(e: Event): Promise<string | undefined> {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
     if (!file || !editing) return;
     if (file.size > 8 * 1048576) {
-      result = { tone: 'warn', text: '그림은 8MB까지 넣을 수 있어요.' };
+      result = { tone: 'warn', text: '그림은 8MB까지 넣을 수 있습니다.' };
       return;
     }
-    const path = await app.run(() => putFile(p.id, file));
-    if (!path || !editing) return;
+    result = null;
+    const path = await app.run(() => putFile(p.id, file, true));
+    if (!path) return;
     if (!images.includes(path)) images = [...images, path];
+    return path;
+  }
+
+  /** 고른 그림을 썸네일로 */
+  async function pickThumbnail(e: Event) {
+    const path = await takePicture(e);
+    if (path) setImage(path);
+  }
+
+  /** 고른 그림을 본문의 커서 자리에 적는다 */
+  async function addPicture(e: Event) {
+    const path = await takePicture(e);
+    if (!path || !editing) return;
     const at = bodyBox?.selectionStart ?? editing.body.length;
     const before = editing.body.slice(0, at).trimEnd();
     const after = editing.body.slice(at).trimStart();
@@ -142,12 +156,24 @@
       <input class="wide" bind:value={editing.summary} maxlength="300" placeholder="선택" />
     </div>
     <div class="item-row">
-      {#if editing.image?.kind === 'link'}<img class="thumb" src={editing.image.url} alt="" />
+      {#if editing.image?.kind === 'link'}<img class="thumb big" src={editing.image.url} alt="" />
       {:else if editing.image}
-        {#await fileImage(p.id, editing.image.path) then url}<img class="thumb" src={url} alt="" />{:catch}<span class="thumb blank"></span>{/await}
-      {/if}
-      <div class="text"><span class="title">썸네일</span><span class="desc">16:9 이미지 · files 폴더 또는 링크</span></div>
+        {#await fileImage(p.id, editing.image.path)}<span class="thumb big blank"></span>{:then url}<img class="thumb big" src={url} alt="" />{:catch}<span class="thumb big none">그림을 찾지 못했습니다</span>{/await}
+      {:else}<span class="thumb big none">없음</span>{/if}
+      <div class="text">
+        <span class="title">썸네일</span>
+        <span class="desc">{editing.image ? '공지 목록과 본문 맨 위에 보입니다.' : '넣지 않으면 런처에 제목만 보입니다.'} 16:9 그림이 잘 맞습니다.</span>
+      </div>
+      {#if editing.image}<button onclick={() => setImage('')}>빼기</button>{/if}
+      <label class="pick" title="PNG·JPEG·WebP·GIF, 8MB까지. 공지와 함께 올라갑니다.">
+        {editing.image ? '다른 그림' : '그림 고르기'}
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="썸네일 그림 고르기" onchange={pickThumbnail} />
+      </label>
+    </div>
+    <div class="item-row">
+      <div class="text"><span class="desc">이미 넣어 둔 그림이나 링크로 정하기</span></div>
       <select
+        aria-label="넣어 둔 그림에서 썸네일 고르기"
         value={editing.image ? (editing.image.kind === 'file' ? editing.image.path : 'link') : ''}
         onchange={(e) => {
           const v = e.currentTarget.value;
@@ -158,7 +184,12 @@
         {#each images as img}<option value={img}>{img}</option>{/each}
         {#if editing.image?.kind === 'link'}<option value="link">링크</option>{/if}
       </select>
-      <input class="mono" placeholder="또는 https:// 링크" onchange={(e) => e.currentTarget.value.trim() && setImage(e.currentTarget.value.trim())} />
+      <input
+        class="mono"
+        placeholder="또는 https:// 링크"
+        value={editing.image?.kind === 'link' ? editing.image.url : ''}
+        onchange={(e) => e.currentTarget.value.trim() && setImage(e.currentTarget.value.trim())}
+      />
     </div>
     <label class="item-row toggle">
       <div class="text"><span class="title">맨 위에 고정</span></div>
@@ -365,6 +396,21 @@
     border-radius: 7px;
     object-fit: cover;
     background: var(--glass);
+  }
+  .thumb.big {
+    width: 160px;
+    height: 90px;
+    border-radius: 10px;
+  }
+  .thumb.none {
+    display: grid;
+    place-items: center;
+    padding: 6px;
+    border: 1px dashed var(--glass-border);
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    text-align: center;
   }
   .thumb.blank {
     background: linear-gradient(135deg, var(--accent-soft), var(--glass));

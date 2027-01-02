@@ -1,5 +1,6 @@
 // 화면 전체가 함께 보는 상태.
 // 프로젝트(Dist) = 런처 하나가 읽는 배포 하나 — 그 안에 서버(Project) 여러 개.
+import { untrack } from 'svelte';
 import { call, type Dist, type DistSummary, type Project } from './api';
 
 /** 서버 화면의 탭 */
@@ -134,7 +135,8 @@ class AppState {
   /** 오류를 화면 위에 보여 주는 실행 */
   async run<T>(f: () => Promise<T>): Promise<T | undefined> {
     this.error = '';
-    this.running++;
+    // $effect 안에서 불러도 이 수를 읽은 것으로 치지 않는다: 치면 늘리고 줄일 때마다 그 $effect가 끝없이 다시 돈다
+    untrack(() => this.running++);
     try {
       return await f();
     } catch (e) {

@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "dot-publisher"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "base64 0.22.1",
  "dp-core",
@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "dp-core"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "dp-dev"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "dp-core",
  "serde_json",
